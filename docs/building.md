@@ -71,9 +71,11 @@ Git ignores the staged binaries.
 | macos-arm64 | basalt-manager | basalt-agent |
 | macos-x64 | basalt-manager | basalt-agent |
 
-Local builds require the Linux x64 and both Mac Managers. The Windows x64 Manager is required on
+Default local builds require the Linux x64 and both Mac Managers. The Windows x64 Manager is required on
 Windows and included whenever staged on other hosts. The build embeds only the host Agent.
-The native build rejects mismatched digests and binary formats.
+The native build rejects mismatched digests and binary formats. On a Linux or Windows GPU PC that only uses its local
+Manager, `BASALT_BUNDLE_LOCAL_ONLY=1 cargo xtask build` embeds just that PC's Manager and Agent. That build cannot
+manage a remote machine on another OS. The default build below keeps the full cross-platform Manager bundle.
 
 ```sh
 cargo xtask run

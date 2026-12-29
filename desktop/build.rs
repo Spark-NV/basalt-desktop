@@ -69,13 +69,20 @@ fn bundle() {
         "aarch64" => "arm64",
         _ => panic!("Unsupported processor"),
     };
+    println!("cargo:rerun-if-env-changed=BASALT_BUNDLE_LOCAL_ONLY");
     let local = format!("{os}-{arch}");
-    let mut targets = vec!["linux-x64", "macos-arm64", "macos-x64"];
-    for t in ["windows-x64", "linux-arm64"] {
-        if t == local || root.join(t).exists() {
-            targets.push(t);
+    let local_only = env::var("BASALT_BUNDLE_LOCAL_ONLY").is_ok_and(|value| value == "1");
+    let targets = if local_only {
+        vec![local.as_str()]
+    } else {
+        let mut targets = vec!["linux-x64", "macos-arm64", "macos-x64"];
+        for t in ["windows-x64", "linux-arm64"] {
+            if t == local || root.join(t).exists() {
+                targets.push(t);
+            }
         }
-    }
+        targets
+    };
     let mut entries = String::from("&[");
     for (target, kind) in targets.into_iter().map(|t| (t, "manager")).chain([(local.as_str(), "agent")]) {
         let suffix = if target.starts_with("windows") { ".exe" } else { "" };

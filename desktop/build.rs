@@ -4,6 +4,7 @@ fn main() {
     bundle();
     icons();
     keyboard();
+    codebench();
     #[cfg(windows)]
     {
         println!("cargo:rerun-if-changed=app.rc");
@@ -52,6 +53,34 @@ fn icons() {
     }
     icons.push_str("_ => None}");
     fs::write(Path::new(&env::var_os("OUT_DIR").unwrap()).join("icons.rs"), icons).unwrap();
+}
+
+/// The files of the Code Bench tool, as (name, bytes), and a name for this version of them.
+fn codebench() {
+    use sha2::{Digest, Sha256};
+    let root = Path::new("../codebench/codebench").canonicalize().unwrap();
+    println!("cargo:rerun-if-changed={}", root.display());
+    let (mut folders, mut files) = (vec![root.clone()], Vec::new());
+    while let Some(folder) = folders.pop() {
+        for path in fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+            if !path.is_dir() {
+                files.push(path);
+            } else if path.file_name().unwrap() != "__pycache__" {
+                folders.push(path);
+            }
+        }
+    }
+    files.sort();
+    let (mut list, mut sum) = (String::from("&["), Sha256::new());
+    for file in files {
+        let name = file.strip_prefix(&root).unwrap().to_str().unwrap().replace('\\', "/");
+        sum.update(&name);
+        sum.update(fs::read(&file).unwrap());
+        list.push_str(&format!("({name:?}, include_bytes!({file:?}).as_slice()),"));
+    }
+    list.push(']');
+    fs::write(Path::new(&env::var_os("OUT_DIR").unwrap()).join("codebench.rs"), list).unwrap();
+    println!("cargo:rustc-env=BASALT_CODEBENCH={}", &hex::encode(sum.finalize())[..12]);
 }
 
 fn bundle() {

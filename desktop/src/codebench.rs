@@ -1,0 +1,310 @@
+//! The Code Bench page: which models take which coding test, how far a running test is, and the reports of earlier ones.
+//! The tool in codebench/ does the work (host/codebench.rs); this holds what the page shows and what was chosen on it.
+use crate::state::*;
+use serde_json::{Value as V, json};
+use std::{collections::BTreeMap, time::Duration};
+
+const CHANNEL: &str = "codebench";
+pub const COUNT: &str = "codebench-count";
+pub const COUNTS: [u64; 5] = [3, 12, 30, 60, 120];
+
+#[derive(Default)]
+pub struct CodeBench {
+    /// The tool's last overview: suites, models, tests, and what keeps it from running.
+    pub view: V,
+    pub suite: usize,
+    /// The ticked models, each with the thinking level chosen for it. Empty means the model's own.
+    pub models: BTreeMap<String, String>,
+    /// Only these languages; empty means all.
+    pub languages: Vec<String>,
+    /// Which exercises are picked: the same number picks the same ones.
+    pub set: u64,
+    /// A report to open in the browser.
+    pub open: Option<String>,
+    /// The test that is deleted when its button is pressed again.
+    pub deleting: Option<String>,
+    /// What is being done for the user right now.
+    pub busy: Option<&'static str>,
+    pub problem: String,
+    reading: bool,
+}
+impl CodeBench {
+    pub fn chosen_suite(&self) -> &V {
+        &self.view["suites"][self.suite]
+    }
+    pub fn sessions(&self) -> &[V] {
+        list(&self.view["sessions"])
+    }
+    pub fn running(&self) -> Option<&V> {
+        self.sessions().iter().find(|s| s["going"] == true)
+    }
+    /// How soon to look again.
+    pub fn pause(&self) -> Duration {
+        Duration::from_secs(if self.running().is_some() { 2 } else { 8 })
+    }
+    /// The effort a model is tested with, by name.
+    pub fn effort<'a>(&'a self, model: &'a V) -> &'a str {
+        match self.models.get(text(&model["id"])) {
+            Some(e) if !e.is_empty() => e,
+            _ => text(&model["effort"]),
+        }
+    }
+    /// Seconds for `count` exercises on every ticked model, going by earlier tests of this suite. None when a model has
+    /// none yet.
+    pub fn estimate(&self, count: u64) -> Option<f64> {
+        let suite = text(&self.chosen_suite()["name"]);
+        let mut total = 0.;
+        for (model, effort) in &self.models {
+            let runs = self.sessions().iter().filter(|s| s["suite"] == suite).flat_map(|s| list(&s["status"]["runs"]));
+            let (done, seconds) = runs
+                .filter(|r| r["model"] == model.as_str() && text(&r["effort"]) == effort)
+                .fold((0., 0.), |(n, t), r| (n + number(&r["done"]), t + number(&r["seconds"])));
+            if done < 1. {
+                return None;
+            }
+            total += seconds / done * count as f64;
+        }
+        (total > 0.).then_some(total)
+    }
+}
+impl State {
+    pub(crate) fn enter_codebench(&mut self) {
+        if self.codebench.set == 0 {
+            self.codebench.set = 1;
+            self.fields.insert(COUNT, "12".into());
+        }
+        self.codebench.deleting = None;
+        self.refresh_codebench();
+    }
+    pub fn refresh_codebench(&mut self) {
+        if std::mem::replace(&mut self.codebench.reading, true) {
+            return;
+        }
+        self.request(CHANNEL, json!(["overview"]), |s, r| {
+            s.codebench.reading = false;
+            match r {
+                Ok(v) => {
+                    // the engine may only answer after the page has opened
+                    if list(&s.codebench.view["models"]).is_empty() {
+                        s.codebench.models =
+                            list(&v["models"]).iter().map(|m| (text(&m["id"]).into(), String::new())).collect();
+                    }
+                    s.codebench.view = v;
+                }
+                Err(e) => s.codebench.problem = e,
+            }
+        });
+    }
+    /// Run one command for the user, and read the page again after it.
+    fn codebench_do(&mut self, doing: &'static str, args: V, done: impl FnOnce(&mut State, V) + 'static) {
+        if self.codebench.busy.is_some() {
+            return;
+        }
+        self.codebench.busy = Some(doing);
+        self.codebench.problem.clear();
+        self.request(CHANNEL, args, move |s, r| {
+            s.codebench.busy = None;
+            match r {
+                Ok(v) => done(s, v),
+                Err(e) => s.codebench.problem = e,
+            }
+            s.refresh_codebench();
+        });
+    }
+    pub fn tick_bench_model(&mut self, id: &str) {
+        if self.codebench.models.remove(id).is_none() {
+            self.codebench.models.insert(id.into(), String::new());
+        }
+    }
+    /// A level equal to the model's own is kept as "its own", so its results stay comparable with such tests.
+    pub fn bench_effort(&mut self, id: &str, effort: &str) {
+        let own = list(&self.codebench.view["models"]).iter().any(|m| m["id"] == id && m["effort"] == effort);
+        self.codebench.models.insert(id.into(), if own { String::new() } else { effort.into() });
+    }
+    pub fn bench_suite(&mut self, i: usize) {
+        self.codebench.suite = i;
+        self.codebench.languages.clear();
+    }
+    pub fn bench_language(&mut self, id: Option<&str>) {
+        let picked = &mut self.codebench.languages;
+        match id {
+            None => picked.clear(),
+            Some(id) => match picked.iter().position(|l| l == id) {
+                Some(i) => _ = picked.remove(i),
+                None => picked.push(id.into()),
+            },
+        }
+        if picked.len() == list(&self.codebench.view["suites"][self.codebench.suite]["languages"]).len() {
+            self.codebench.languages.clear();
+        }
+    }
+    /// How many exercises were asked for: the suite's size at most, None when the field holds no such number.
+    pub fn bench_count(&self) -> Option<u64> {
+        let most = self.codebench.chosen_suite()["count"].as_u64()?;
+        self.field(COUNT).trim().parse().ok().filter(|n| *n > 0).map(|n: u64| n.min(most))
+    }
+    /// Why a test cannot start, or None.
+    pub fn bench_blocked(&self) -> Option<String> {
+        let b = &self.codebench;
+        let said = |v: &V| v.as_str().map(str::to_owned);
+        said(&b.view["docker"]).or_else(|| said(&b.view["away"])).or_else(|| {
+            if b.models.is_empty() {
+                Some("Choose at least one model.".into())
+            } else if self.bench_count().is_none() {
+                Some("Enter how many exercises.".into())
+            } else {
+                None
+            }
+        })
+    }
+    pub fn start_codebench(&mut self) {
+        let Some(count) = self.bench_count().filter(|_| self.bench_blocked().is_none()) else { return };
+        let b = &self.codebench;
+        let mut args = vec![
+            "start".into(),
+            "--suite".into(),
+            text(&b.chosen_suite()["id"]).to_owned(),
+            "--count".into(),
+            count.to_string(),
+            "--seed".into(),
+            b.set.to_string(),
+        ];
+        for model in list(&b.view["models"]) {
+            let id = text(&model["id"]);
+            if let Some(effort) = b.models.get(id) {
+                args.push("--model".into());
+                args.push(if effort.is_empty() { id.into() } else { format!("{id}={effort}") });
+            }
+        }
+        if !b.languages.is_empty() {
+            args.push("--languages".into());
+            args.push(b.languages.join(","));
+        }
+        self.codebench_do("Starting the test", json!(args), |_, _| {});
+    }
+    pub fn stop_codebench(&mut self) {
+        if let Some(id) = self.codebench.running().map(|s| s["id"].clone()) {
+            self.codebench_do("Stopping the test", json!(["stop", id]), |_, _| {});
+        }
+    }
+    pub fn resume_codebench(&mut self, id: &str) {
+        self.codebench_do("Going on with the test", json!(["resume", id]), |_, _| {});
+    }
+    /// The first press asks, the second deletes.
+    pub fn delete_codebench(&mut self, id: &str) {
+        if self.codebench.deleting.as_deref() != Some(id) {
+            self.codebench.deleting = Some(id.into());
+            return;
+        }
+        self.codebench.deleting = None;
+        self.codebench_do("Deleting the test", json!(["delete", id]), |_, _| {});
+    }
+    /// One test's report, or with no test one of all of them together. Written again first, so it has the newest look.
+    pub fn open_bench_report(&mut self, id: Option<&str>) {
+        let args = id.map_or(json!(["report"]), |id| json!(["report", id]));
+        self.codebench_do("Writing the report", args, |s, v| {
+            let path = text(&v["report"]).split('/').map(encode).collect::<Vec<_>>().join("/");
+            s.codebench.open = Some(format!("file://{path}"));
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn overview(going: bool) -> V {
+        json!({"docker":null,"away":null,
+            "suites":[{"id":"poly","name":"Poly","count":225,"languages":["go","rust"]}],
+            "models":[{"id":"A","effort":"high","efforts":["high","low"]},{"id":"B","effort":null,"efforts":[]}],
+            "sessions":[{"id":"t1","suite":"Poly","going":going,"status":{"runs":[
+                {"model":"A","effort":null,"done":2,"seconds":60},{"model":"B","effort":null,"done":0,"seconds":0}]}}]})
+    }
+    fn answer(s: &mut State, reply: V) -> V {
+        let sent = s.outbox.pop().unwrap();
+        s.receive(json!({"id":sent["id"],"reply":reply}));
+        sent["args"].clone()
+    }
+    fn page(going: bool) -> State {
+        let mut s = State::default();
+        s.go(Page::CodeBench);
+        s.outbox.retain(|r| r["channel"] == CHANNEL);
+        assert_eq!(answer(&mut s, json!({"ok":true,"value":overview(going)})), json!(["overview"]));
+        s
+    }
+    #[test]
+    fn a_test_starts_with_exactly_what_was_chosen() {
+        let mut s = page(false);
+        assert_eq!(s.codebench.models.len(), 2, "every model is ticked at first");
+        s.tick_bench_model("B");
+        s.bench_effort("A", "low");
+        s.bench_language(Some("rust"));
+        s.fields.insert(COUNT, "50".into());
+        s.codebench.set = 3;
+        s.start_codebench();
+        s.start_codebench();
+        assert_eq!(s.outbox.len(), 1, "one command at a time");
+        let args = answer(&mut s, json!({"ok":true,"value":{}}));
+        assert_eq!(
+            args,
+            json!([
+                "start",
+                "--suite",
+                "poly",
+                "--count",
+                "50",
+                "--seed",
+                "3",
+                "--model",
+                "A=low",
+                "--languages",
+                "rust"
+            ])
+        );
+        assert_eq!(s.outbox.pop().unwrap()["args"], json!(["overview"]), "the page shows the test at once");
+        s.bench_effort("A", "high");
+        assert_eq!(s.codebench.models["A"], "", "the model's own level is not a different test");
+        s.bench_language(Some("go"));
+        assert!(s.codebench.languages.is_empty(), "all of them is no filter");
+    }
+    #[test]
+    fn a_start_that_cannot_work_says_why() {
+        let mut s = page(false);
+        assert!(s.bench_blocked().is_none());
+        for wrong in ["", "0", "many"] {
+            s.fields.insert(COUNT, wrong.into());
+            assert!(s.bench_blocked().is_some());
+        }
+        s.fields.insert(COUNT, "9999".into());
+        assert_eq!(s.bench_count(), Some(225));
+        s.codebench.models.clear();
+        assert!(s.bench_blocked().unwrap().contains("model"));
+        s.codebench.view["away"] = json!("Basalt's engine is not running.");
+        assert!(s.bench_blocked().unwrap().contains("not running"));
+        s.start_codebench();
+        assert!(s.outbox.is_empty());
+    }
+    #[test]
+    fn the_time_ahead_comes_from_earlier_tests() {
+        let mut s = page(false);
+        assert_eq!(s.codebench.estimate(10), None, "nothing is known of B");
+        s.tick_bench_model("B");
+        assert_eq!(s.codebench.estimate(10), Some(300.));
+        s.bench_effort("A", "low");
+        assert_eq!(s.codebench.estimate(10), None, "another thinking level takes another time");
+    }
+    #[test]
+    fn deleting_asks_first_and_errors_are_shown() {
+        let mut s = page(true);
+        assert_eq!(s.codebench.pause(), Duration::from_secs(2));
+        s.delete_codebench("t1");
+        assert!(s.outbox.is_empty() && s.codebench.deleting.as_deref() == Some("t1"));
+        s.delete_codebench("t1");
+        assert_eq!(answer(&mut s, json!({"ok":false,"error":"This test is running."})), json!(["delete", "t1"]));
+        assert_eq!(s.codebench.problem, "This test is running.");
+        s.outbox.clear();
+        s.open_bench_report(None);
+        answer(&mut s, json!({"ok":true,"value":{"report":"/a folder/all.html"}}));
+        assert_eq!(s.codebench.open.as_deref(), Some("file:///a%20folder/all.html"));
+    }
+}

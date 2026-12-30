@@ -227,7 +227,11 @@ impl Desktop {
             .when(cfg!(windows) || linux_csd(window), |d| {
                 d.child(caption::divider()).child(caption::buttons(window.is_maximized(), 52.))
             });
-        let body = if s.page == Chat { self.conversation(false, window, cx) } else { self.server_page(window, cx) };
+        let body = match s.page {
+            Chat => self.conversation(false, window, cx),
+            CodeBench => self.codebench_page(window, cx),
+            _ => self.server_page(window, cx),
+        };
         let mut root = row()
             .size_full()
             .relative()

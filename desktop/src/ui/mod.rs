@@ -8,6 +8,7 @@ mod card_view;
 mod cards;
 mod changes_panel;
 mod code;
+mod codebench_view;
 mod composer_view;
 mod config_view;
 mod conversation;
@@ -108,6 +109,7 @@ pub(crate) struct Desktop {
     card: card_view::Card,
     preview_timer: Option<(std::time::Instant, Task<()>)>,
     bench_clock: Option<Task<()>>,
+    codebench_clock: Option<Task<()>>,
     recheck: Option<Task<()>>,
     settings_clock: Option<Task<()>>,
     notifications: overlays::Notifications,
@@ -136,6 +138,7 @@ fn may_close(window: &mut Window, cx: &mut App) -> bool {
 }
 const FIELDS: &[(&str, &str)] = &[
     ("branch-name", "topic"),
+    (basalt_desktop::codebench::COUNT, "12"),
     ("agent-rounds", "0 for no limit"),
     ("agent-prompt", "Instructions for the agent"),
     ("share-port", "Port"),
@@ -518,6 +521,7 @@ impl Desktop {
             card: Default::default(),
             preview_timer: None,
             bench_clock: None,
+            codebench_clock: None,
             recheck: None,
             settings_clock: None,
             focus,
@@ -558,6 +562,7 @@ impl Desktop {
             i.set_long_paste(self.s.long_paste());
         });
         self.sync_settings_clock(w, cx);
+        self.sync_codebench(w, cx);
         self.sync_setting_numbers();
         for (&k, e) in &self.inputs {
             let val = self.s.field(k);

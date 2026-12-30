@@ -84,7 +84,7 @@ fn sidebar_menus_toggle_dismiss_and_leave_the_right_panel_open(cx: &mut TestAppC
         })
     });
     win.run_until_parked();
-    let dots = point(px(232.), px(266.));
+    let dots = point(px(232.), px(304.));
     let machine = point(px(86.), px(820.));
     win.simulate_mouse_move(dots, None, Default::default());
     for open in [true, false, true] {
@@ -217,8 +217,9 @@ fn keyboard_opens_the_history_popover_and_rename_stays_on_the_original_chat(cx: 
         })
     });
     win.run_until_parked();
-    // Hide, Models, Engine, New chat in Chat, New chat in Code, the project and its three dots, then the chat and its own.
-    win.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
+    // Hide, Models, Engine, Code Bench, New chat in Chat, New chat in Code, the project and its three dots, then the chat
+    // and its own.
+    win.simulate_keystrokes("tab tab tab tab tab tab tab tab tab tab");
     let activate = |win: &mut gpui::VisualTestContext| {
         win.simulate_keystrokes("enter");
         win.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
@@ -292,7 +293,7 @@ fn history_menu_at_the_last_visible_row_is_clickable_over_the_footer(cx: &mut Te
         let s = &view.read(app).s;
         assert!(!s.menu);
         assert_eq!(s.modal.as_deref(), Some("delete-chat"));
-        assert_eq!(s.data("selected-chat")["id"], "9");
+        assert_eq!(s.data("selected-chat")["id"], "8");
         assert!(s.outbox.is_empty());
     });
     win.simulate_keystrokes("escape");
@@ -388,8 +389,8 @@ fn the_keyboard_reaches_projects_and_their_menu(cx: &mut TestAppContext) {
     let (view, win) = window(cx, Page::Chat);
     win.simulate_resize(size(px(1360.), px(860.)));
     edit(&view, win, |s| projects(s, 1));
-    // Hide, Models, Engine, New chat in Chat, New chat in Code, then the first project
-    win.simulate_keystrokes("tab tab tab tab tab tab");
+    // Hide, Models, Engine, Code Bench, New chat in Chat, New chat in Code, then the first project
+    win.simulate_keystrokes("tab tab tab tab tab tab tab");
     enter(win);
     assert!(win.debug_bounds("chat-0").is_none(), "folded");
     enter(win);

@@ -1,0 +1,392 @@
+//! The Code Bench page: the running test, the form for a new one, and the tests so far with their reports.
+use super::{
+    pages::{card_foot, card_rows, line_card, line_detail, line_name, line_text, meter, section_title},
+    shell::*,
+    *,
+};
+use basalt_desktop::codebench::{COUNT, COUNTS};
+
+const INK: u32 = 0xe9eaec;
+const DIM: u32 = 0x84878e;
+
+fn plural(n: u64, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+fn duration(seconds: f64) -> String {
+    let minutes = (seconds / 60.).round() as u64;
+    match (seconds, minutes) {
+        (s, _) if s < 90. => format!("{s:.0} s"),
+        (_, m) if m < 90 => format!("{m} min"),
+        (_, m) => format!("{} h {:02} min", m / 60, m % 60),
+    }
+}
+/// A button of this page, found by its name in tests.
+fn press(cx: &Cx, id: impl Into<SharedString>, face: Div, f: impl Fn(&mut State) + 'static) -> Stateful<Div> {
+    let id = id.into();
+    action(cx, id.clone(), face, f).debug_selector(move || id.to_string())
+}
+/// A choice among a few: the picked one stands on a lighter ground.
+fn choice(cx: &Cx, id: String, title: String, on: bool, f: impl Fn(&mut State) + 'static) -> Stateful<Div> {
+    let face = row()
+        .flex_none()
+        .h(px(28.))
+        .px(px(11.))
+        .rounded(px(6.))
+        .when(on, |d| d.bg(rgb(HOVER)))
+        .when(!on, |d| d.hover(|d| d.bg(rgb(0x1e1f23))))
+        .child(label(title, 13., if on { INK } else { SOFT }).when(on, |d| d.font_family("BasaltMedium")));
+    press(cx, id, face, f)
+}
+/// A setting of the form: its name and explanation, and its choices beside them or, on a narrow page, below.
+fn setting(name: &'static str, detail: String, narrow: bool, choices: Div) -> Div {
+    let words = col()
+        .min_w_0()
+        .flex_none()
+        .when(!narrow, |d| d.w(px(250.)))
+        .child(line_name(name))
+        .child(label(detail, 13., SOFT).line_height(px(20.)));
+    let choices = choices.flex_wrap().gap(px(4.)).min_w_0();
+    if narrow {
+        line_card().flex_col().items_start().child(words).child(choices)
+    } else {
+        line_card().child(words).child(choices.flex_1().justify_end())
+    }
+}
+fn tick(on: bool) -> Div {
+    row()
+        .flex_none()
+        .size(px(18.))
+        .justify_center()
+        .rounded(px(5.))
+        .border_1()
+        .border_color(rgb(if on { ACCENT } else { 0x4a4c52 }))
+        .when(on, |d| d.child(icon("check").size(px(13.)).text_color(rgb(ACCENT))))
+}
+/// "2 of 3 solved": what a run has so far.
+fn score(run: &V) -> String {
+    let judged = (number(&run["done"]) - number(&run["broke"])).max(0.);
+    if judged < 1. { String::new() } else { format!("{} of {judged} solved", number(&run["passed"])) }
+}
+
+/// Whether a report has anything to show. A stopped test has one of what it got to.
+fn has_results(test: &V) -> bool {
+    list(&test["status"]["runs"]).iter().any(|r| number(&r["done"]) > 0.)
+}
+impl Desktop {
+    /// Look at the tests again while the page is open, and hand a finished report to the browser.
+    pub(super) fn sync_codebench(&mut self, w: &mut Window, cx: &mut Cx) {
+        if let Some(url) = self.s.codebench.open.take() {
+            cx.open_url(&url);
+        }
+        if self.s.page != Page::CodeBench {
+            self.codebench_clock = None;
+        } else if self.host.is_some() && self.codebench_clock.is_none() {
+            let pause = self.s.codebench.pause();
+            self.codebench_clock = Some(cx.spawn_in(w, async move |this, cx| {
+                cx.background_executor().timer(pause).await;
+                let _ = this.update_in(cx, |ui, w, cx| {
+                    ui.codebench_clock = None;
+                    ui.s.refresh_codebench();
+                    ui.sync(w, cx)
+                });
+            }));
+        }
+    }
+
+    pub(super) fn codebench_page(&self, window: &Window, cx: &Cx) -> Div {
+        let s = &self.s;
+        let b = &s.codebench;
+        let room = workspace_width(s, window);
+        let pad = if room < 680. { 16. } else { 32. };
+        let narrow = room - 2. * pad < 640.;
+        let title = label("Code Bench", 30., FG).font_family("BasaltSemibold").line_height(px(37.));
+        let about = "Your models solve programming exercises in a sealed box. You get a report that compares them.";
+        let mut contents = col()
+            .w_full()
+            .max_w(px(936.))
+            .flex_none()
+            .gap(px(22.))
+            .child(col().gap(px(4.)).child(title.measure("page-title", cx)).child(label(about, 14., SOFT)));
+        if !b.problem.is_empty() {
+            contents = contents.child(label(b.problem.clone(), 14., RED).measure("bench-problem", cx));
+        }
+        if b.view.is_null() {
+            let waiting = if b.problem.is_empty() { "Looking for tests and models…" } else { "" };
+            contents = contents.child(label(waiting, 14., SOFT));
+        } else {
+            contents = match b.running() {
+                Some(test) => contents.child(self.running_test(test, cx)),
+                None => contents.child(self.new_test(narrow, cx)),
+            }
+            .child(self.earlier_tests(narrow, cx));
+        }
+        col()
+            .relative()
+            .overflow_hidden()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .child(scroll("Code Bench page").items_center().px(px(pad)).pt(px(26.)).pb(px(34.)).child(contents))
+    }
+
+    fn running_test(&self, test: &V, cx: &Cx) -> Div {
+        let b = &self.s.codebench;
+        let status = &test["status"];
+        let total = number(&status["total"]).max(1.);
+        let live = &status["live"];
+        let mut now = match text(&status["task"]) {
+            "" => String::new(),
+            task => format!("{task}, try {}", number(&status["task_try"]).max(1.)),
+        };
+        if live.is_object() {
+            let doing = if live["writing"] == true { "writing" } else { "thinking" };
+            now += &format!(" · {doing} for {} s, {} tokens", number(&live["seconds"]), number(&live["tokens"]));
+        }
+        if let Some(away) = status["away"].as_str() {
+            now = format!("Waiting for Basalt. {away}");
+        }
+        let mut rows = vec![
+            line_card().child(line_text(text(&status["message"]).to_owned(), now).measure("bench-now", cx)).child(
+                match b.busy {
+                    Some(doing) => label(doing, 13., SOFT).flex_none(),
+                    None => div().child(press(cx, "bench-stop", compact_button("Stop", false), State::stop_codebench)),
+                },
+            ),
+        ];
+        for run in list(&status["runs"]) {
+            let done = number(&run["done"]);
+            let name = match text(&run["effort"]) {
+                "" => text(&run["model"]).to_owned(),
+                effort => format!("{} · {effort}", text(&run["model"])),
+            };
+            let (word, color) = match text(&run["state"]) {
+                "done" => ("Done", GREEN),
+                "running" => ("Testing", ACCENT),
+                "loading" => ("Loading", WARN),
+                _ => ("Waiting", DIM),
+            };
+            let figures = [score(run), if done > 0. { duration(number(&run["seconds"])) } else { String::new() }];
+            let figures = figures.into_iter().filter(|f| !f.is_empty()).collect::<Vec<_>>().join(" · ");
+            rows.push(
+                line_card()
+                    .flex_col()
+                    .items_stretch()
+                    .gap(px(9.))
+                    .child(
+                        row()
+                            .gap(px(12.))
+                            .child(line_name(name).flex_1().min_w_0())
+                            .child(label(figures, 13., SOFT).flex_none())
+                            .child(label(format!("{done} / {total}"), 13., INK).flex_none())
+                            .child(label(word, 13., color).w(px(56.)).flex_none().text_right()),
+                    )
+                    .child(meter(done / total, ACCENT)),
+            );
+        }
+        let note =
+            "The test goes on when you close Basalt's window. Chatting now would swap the model and slow it down.";
+        col()
+            .gap(px(12.))
+            .child(section_title("Running now"))
+            .child(card_rows(rows).measure("bench-running", cx))
+            .child(label(note, 13., DIM))
+    }
+
+    fn new_test(&self, narrow: bool, cx: &Cx) -> Div {
+        let s = &self.s;
+        let b = &s.codebench;
+        let suites = list(&b.view["suites"]);
+        let suite = b.chosen_suite();
+        let suite_rows = suites.iter().enumerate().map(|(i, x)| {
+            let languages = list(&x["languages"]).len() as u64;
+            let size = [
+                text(&x["difficulty_word"]).to_owned(),
+                plural(number(&x["count"]) as u64, "exercise"),
+                plural(languages, "language"),
+            ];
+            let mut words = col().flex_1().min_w_0().child(
+                row().gap(px(10.)).child(line_name(text(&x["name"]).to_owned())).child(line_detail(size.join(" · "))),
+            );
+            words = words
+                .child(label(text(&x["about"]).to_owned(), 13., SOFT).line_height(px(20.)))
+                .child(label(text(&x["fame"]).to_owned(), 13., DIM).line_height(px(20.)));
+            if x["ready"] != true {
+                let first = format!("The first start sets this up: {}, once.", text(&x["download"]));
+                words = words.child(label(first, 13., WARN).line_height(px(20.)));
+            }
+            let face = row().flex_1().min_w_0().gap(px(12.)).child(tick(i == b.suite)).child(words);
+            line_card().child(press(cx, format!("bench-suite-{i}"), face, move |s| s.bench_suite(i)).flex_1().min_w_0())
+        });
+        let models = list(&b.view["models"]).iter().map(|m| self.model_choice(m, narrow, cx));
+        let count = s.bench_count();
+        let most = suite["count"].as_u64().unwrap_or_default();
+        let counts = COUNTS.into_iter().filter(|n| *n < most).chain([most]).map(|n| {
+            let title = if n == most { "All".to_owned() } else { n.to_string() };
+            choice(cx, format!("bench-count-{n}"), title, count == Some(n), move |s| {
+                s.fields.insert(COUNT, n.to_string());
+            })
+        });
+        let counts = row().children(counts).child(number_field(self.inputs[COUNT].clone(), 58., HOVER));
+        let picked = &b.languages;
+        let languages = list(&suite["languages"]).iter().map(|l| {
+            let id = text(l).to_owned();
+            let name = b.view["languages"][&id].as_str().unwrap_or(&id).to_owned();
+            choice(cx, format!("bench-language-{id}"), name, picked.contains(&id), move |s| s.bench_language(Some(&id)))
+        });
+        let every =
+            choice(cx, "bench-language-all".into(), "All".into(), picked.is_empty(), |s| s.bench_language(None));
+        let sets = (1..=5)
+            .map(|n| choice(cx, format!("bench-set-{n}"), n.to_string(), b.set == n, move |s| s.codebench.set = n));
+        let settings = vec![
+            setting("Exercises", "For each model, spread evenly over the languages.".into(), narrow, counts),
+            setting("Languages", "Pick one or more.".into(), narrow, row().child(every).children(languages)),
+            setting(
+                "Question set",
+                "The same set asks the same questions, so later tests compare.".into(),
+                narrow,
+                row().children(sets),
+            ),
+        ];
+        col()
+            .gap(px(12.))
+            .child(section_title("Which test"))
+            .child(card_rows(suite_rows.collect()))
+            .child(section_title("Which models").mt(px(10.)))
+            .child(card_rows(models.collect()).measure("bench-models", cx))
+            .child(section_title("How much").mt(px(10.)))
+            .child(card_rows(settings).rounded_b(px(0.)))
+            .child(self.start_row(cx).mt(px(-12.)))
+    }
+
+    fn model_choice(&self, m: &V, narrow: bool, cx: &Cx) -> Div {
+        let b = &self.s.codebench;
+        let id = text(&m["id"]).to_owned();
+        let on = b.models.contains_key(&id);
+        let size = number(&m["bytes"]);
+        let detail = if size > 0. { basalt_desktop::state::bytes(size) } else { String::new() };
+        let face = row().flex_1().min_w_0().gap(px(12.)).child(tick(on)).child(line_text(id.clone(), detail));
+        let key = id.clone();
+        let pick = press(cx, format!("bench-model-{id}"), face, move |s| s.tick_bench_model(&key)).flex_1().min_w_0();
+        let efforts = list(&m["efforts"]);
+        let line = line_card().when(narrow, |d| d.flex_col().items_stretch()).child(pick);
+        if !on || efforts.is_empty() {
+            return line;
+        }
+        let levels = efforts.iter().map(|e| {
+            let (id, effort) = (id.clone(), text(e).to_owned());
+            let on = b.effort(m) == effort;
+            choice(cx, format!("bench-effort-{id}-{effort}"), effort.clone(), on, move |s| s.bench_effort(&id, &effort))
+        });
+        line.child(row().flex_none().gap(px(2.)).child(label("Thinking", 13., DIM).mr(px(6.))).children(levels))
+    }
+
+    fn start_row(&self, cx: &Cx) -> Div {
+        let s = &self.s;
+        let b = &s.codebench;
+        let foot = card_foot().min_h(px(62.));
+        if let Some(doing) = b.busy {
+            return foot.child(label(format!("{doing}…"), 14., SOFT));
+        }
+        if let Some(why) = s.bench_blocked() {
+            return foot.child(label(why, 14., WARN).measure("bench-blocked", cx));
+        }
+        let count = s.bench_count().unwrap_or_default();
+        let models = b.models.len() as u64;
+        let mut plan =
+            format!("{}, {} each, one model after the other.", plural(models, "model"), plural(count, "exercise"));
+        if let Some(seconds) = b.estimate(count) {
+            plan += &format!(" About {}, going by earlier tests.", duration(seconds));
+        }
+        foot.child(label(plan, 14., SOFT).flex_1().min_w_0().measure("bench-plan", cx)).child(
+            primary_button(cx, "Start the test", State::start_codebench)
+                .flex_none()
+                .debug_selector(|| "bench-start".into()),
+        )
+    }
+
+    fn earlier_tests(&self, narrow: bool, cx: &Cx) -> Div {
+        let b = &self.s.codebench;
+        let tests = b.sessions().iter().filter(|t| t["going"] != true).collect::<Vec<_>>();
+        let with_report = tests.iter().filter(|t| has_results(t)).count();
+        let heading = row().min_h(px(32.)).child(section_title("Tests so far").flex_1()).when(
+            with_report > 1 && b.busy.is_none(),
+            |d| {
+                d.child(press(cx, "bench-compare", compact_button("Compare all in one report", false), |s| {
+                    s.open_bench_report(None)
+                }))
+            },
+        );
+        if tests.is_empty() {
+            return col().gap(px(12.)).child(heading).child(label(
+                "Reports appear here once a test is done.",
+                14.,
+                SOFT,
+            ));
+        }
+        let busy = b.busy.is_some() || b.running().is_some();
+        let rows = tests.into_iter().map(|t| self.earlier_test(t, busy, narrow, cx)).collect();
+        col().gap(px(12.)).child(heading).child(card_rows(rows).measure("bench-tests", cx))
+    }
+
+    fn earlier_test(&self, t: &V, busy: bool, narrow: bool, cx: &Cx) -> Div {
+        let b = &self.s.codebench;
+        let id = text(&t["id"]).to_owned();
+        let runs = list(&t["status"]["runs"]);
+        let scores = runs.iter().map(|r| match score(r).as_str() {
+            "" => format!("{}: no result", text(&r["model"])),
+            score => format!("{}: {score}", text(&r["model"])),
+        });
+        let name = match text(&t["name"]) {
+            "" => text(&t["suite"]),
+            name => name,
+        };
+        let (state, color) = match text(&t["state"]) {
+            "done" => ("Finished", GREEN),
+            "failed" => ("Failed", RED),
+            _ => ("Stopped", WARN),
+        };
+        let when = text(&t["created"]).replace('T', " ");
+        let when = when.get(..16).unwrap_or(&when).to_owned();
+        let mut words = col()
+            .flex_1()
+            .min_w_0()
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(line_name(name.to_owned()))
+                    .child(label(state, 13., color).flex_none())
+                    .child(line_detail(format!("{when} · {}", plural(number(&t["count"]) as u64, "exercise")))),
+            )
+            .child(label(scores.collect::<Vec<_>>().join(" · "), 13., SOFT).line_height(px(20.)));
+        if t["state"] == "failed" {
+            let why = text(&t["status"]["message"]).to_owned();
+            words = words.child(label(why, 13., RED).line_height(px(20.)).line_clamp(3));
+        }
+        let mut tools = row().flex_none().gap(px(8.));
+        let button = |key: &str, title, primary, f: Box<dyn Fn(&mut State)>| {
+            press(cx, format!("bench-{key}-{id}"), compact_button(title, primary), f)
+        };
+        if !busy {
+            let (delete, resume, open) = (id.clone(), id.clone(), id.clone());
+            let sure = b.deleting.as_deref() == Some(&*id);
+            tools = tools
+                .child(button(
+                    "delete",
+                    if sure { "Really delete?" } else { "Delete" },
+                    false,
+                    Box::new(move |s| s.delete_codebench(&delete)),
+                ))
+                .when(t["state"] != "done", |d| {
+                    d.child(button("resume", "Go on", false, Box::new(move |s| s.resume_codebench(&resume))))
+                })
+                .when(has_results(t), |d| {
+                    d.child(button("open", "Open report", true, Box::new(move |s| s.open_bench_report(Some(&open)))))
+                });
+        }
+        line_card().when(narrow, |d| d.flex_col().items_stretch()).child(words).child(tools)
+    }
+}
+
+#[cfg(test)]
+#[path = "codebench_tests.rs"]
+mod tests;

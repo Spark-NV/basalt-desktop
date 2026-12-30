@@ -1,0 +1,18 @@
+{
+  "name": "Aider Polyglot",
+  "about": "225 of the harder Exercism exercises in six languages, run with Aider's own benchmark code. The best known of its kind, so scores compare with Aider's public leaderboard.",
+  "difficulty": 3,
+  "difficulty_word": "Hard",
+  "fame": "Very well known. Models have often seen these exercises in training.",
+  "languages": ["cpp", "go", "java", "javascript", "python", "rust"],
+  "count": 225,
+  "tries": 2,
+  "try_note": "After a failed first try the model sees the test errors and may try once more.",
+  "quirk": "After every edit Aider checks the syntax itself and asks the model to fix what it finds. It reads C++ headers as plain C, so it often objects to C++ that is fine. Long test output also makes it sum up the chat. The public leaderboard was measured the same way; here it mostly makes C++ slower.",
+  "follow_ups": [
+    ["# Fix any errors below", "Aider's syntax check asked for a repair"],
+    ["*Briefly* summarize", "Aider had the long chat summed up"]
+  ],
+  "source": "https://github.com/Aider-AI/polyglot-benchmark",
+  "download": "about 7 GB on disk"
+}

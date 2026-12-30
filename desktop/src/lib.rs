@@ -6,6 +6,7 @@ pub mod cache_settings;
 pub mod changes;
 pub mod chat;
 pub mod checks;
+pub mod codebench;
 pub mod composer;
 pub mod context_usage;
 pub mod demo;

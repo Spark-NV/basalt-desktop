@@ -1,5 +1,6 @@
 //! Service boundary for the native desktop. Requests and events never leave the process.
 mod bench;
+mod codebench;
 mod instance;
 mod pair;
 mod process;
@@ -225,6 +226,7 @@ impl Host {
                 let r = self.connection(&id).await?.call(text(&args[0]), text(&args[1]), &args[2]).await;
                 self.answered(&id, r).await
             }
+            "codebench" => codebench::run(&self.profile, args).await,
             "benchmark:plan" => Ok(bench::plan(&args[0])),
             "benchmark:step" => bench::step(self.connection(&self.current_id().await).await?.as_ref(), args).await,
             "update:automatic" => {

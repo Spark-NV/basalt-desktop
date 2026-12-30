@@ -42,9 +42,9 @@ fn section_row(cx: &Cx, talk: bool, keyboard: bool) -> Div {
     let (title, id, symbol, tip) = if talk {
         ("Chat", "new-talk", "plusc", "New chat without a folder")
     } else {
-        ("Code", "add-project", "fplus", "Add a folder")
+        ("Code", "new-code", "plusc", "New chat in a project")
     };
-    let add = move |s: &mut State| if talk { s.new_talk() } else { s.picker("project") };
+    let add = move |s: &mut State| if talk { s.new_talk() } else { s.new_code() };
     row()
         .flex_none()
         .h(px(HEADING_HEIGHT))
@@ -213,20 +213,11 @@ impl Desktop {
                     .measure("brand", cx),
             )
             .child(self.side_toggle(false, cx));
-        let nav = col()
-            .flex_none()
-            .mt(px(4.))
-            .mb(px(10.))
-            .gap(px(2.))
-            .child(tab_stop(
-                action(cx, "new", nav_item("plusc", "New chat", false), |s| s.open_chat(String::new())),
-                keyboard,
-            ))
-            .children([(Models, "cube", "Models"), (Engine, "gauge", "Engine")].into_iter().map(
-                |(page, symbol, title)| {
-                    tab_stop(action(cx, title, nav_item(symbol, title, s.page == page), move |s| s.go(page)), keyboard)
-                },
-            ));
+        let nav = col().flex_none().mt(px(4.)).mb(px(10.)).gap(px(2.)).children(
+            [(Models, "cube", "Models"), (Engine, "gauge", "Engine")].into_iter().map(|(page, symbol, title)| {
+                tab_stop(action(cx, title, nav_item(symbol, title, s.page == page), move |s| s.go(page)), keyboard)
+            }),
+        );
         let rows = s.sidebar_rows();
         let marks = s.project_marks();
         let width = f32::from(sidebar_width(s, window)) - 2. * SIDEBAR_INSET;

@@ -3,7 +3,10 @@ use basalt_desktop::entry::config;
 use std::sync::LazyLock;
 
 struct Model {
+    /// The name the running engine knows it by; empty for an entry of the config.
     id: String,
+    /// The name the config gives it.
+    alias: String,
     name: String,
     status: &'static str,
 }
@@ -143,11 +146,12 @@ fn rows_for(s: &State, power: Power) -> Vec<Model> {
                 "Unloaded" | "Paused" if s.loading_model().eq_ignore_ascii_case(id) => "Loading",
                 status => status,
             };
-            rows.push(Model { id: id.into(), name: display_name(s, id, ""), status });
+            rows.push(Model { id: id.into(), alias: id.into(), name: display_name(s, id, ""), status });
         }
         if rows.is_empty() && !s.model().is_empty() {
             rows.push(Model {
                 id: String::new(),
+                alias: String::new(),
                 name: display_name(s, s.model(), text(&s.frame["engine"]["model"])),
                 status: "Loaded",
             });
@@ -168,10 +172,38 @@ fn rows_for(s: &State, power: Power) -> Vec<Model> {
                 Power::Stopping => "Stopping",
                 _ => "Configured",
             };
-            rows.push(Model { id: String::new(), name, status });
+            rows.push(Model { id: String::new(), alias: text(&m["alias"]).into(), name, status });
         }
     }
     rows
+}
+
+/// Whether the row at `index` can be started now. An entry without an alias only when it is the first one, which the
+/// engine loads by itself when it starts.
+fn startable(s: &State, power: Power, index: usize, m: &Model) -> bool {
+    let named = !m.alias.is_empty() || index == 0 && power != Power::Running;
+    named
+        && matches!(m.status, "Configured" | "Unloaded" | "Paused" | "Failed")
+        && s.data("engine-busy") != true
+        && !s.switching()
+        && !loading(s)
+}
+
+fn start_button(cx: &Cx, index: usize, m: &Model) -> Stateful<Div> {
+    let (alias, name) = (m.alias.clone(), m.name.clone());
+    let face = row()
+        .h(px(30.))
+        .px(px(12.))
+        .gap(px(6.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(rgb(0x3a3b40))
+        .hover(|d| d.bg(rgb(0x303135)))
+        .child(icon("play").size(px(12.)).text_color(rgb(ACCENT)))
+        .child(label("Start", 13., INK).font_family("BasaltMedium").line_height(px(20.15)));
+    page_action(cx, format!("engine-start-model-{index}"), face, move |s| s.run_model(&alias, &name))
+        .tab_index(0)
+        .tooltip(|_, cx| cx.new(|_| Tip("Load this model now".into())).into())
 }
 
 pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
@@ -197,10 +229,14 @@ pub(super) fn overview(s: &State, power: Power, cx: &Cx) -> Div {
     )))
     .children(models.into_iter().enumerate().map(|(i, m)| {
         let color = status_color(m.status);
+        let start = startable(s, power, i, &m).then(|| start_button(cx, i, &m));
         info_row()
+            // the button is taller than the text: the row keeps its height with and without it
+            .py(px(6.))
             .measure(format!("engine-model-{i}"), cx)
             .child(pages::line_name(m.name).min_w_0().flex_1())
             .child(row().gap(px(7.)).child(steps::status_hexagon(color)).child(label(m.status, 13., color)))
+            .children(start)
     }))
 }
 

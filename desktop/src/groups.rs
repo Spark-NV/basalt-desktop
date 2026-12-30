@@ -153,7 +153,7 @@ impl State {
             return;
         }
         // the app opens where the newest chat is
-        if c.folder.is_null() && list(&self.chats).first().is_some_and(|c| c["folder"].is_null()) {
+        if !c.placed && c.folder.is_null() && list(&self.chats).first().is_some_and(|c| c["folder"].is_null()) {
             self.chat.talk = true;
             return;
         }
@@ -187,6 +187,7 @@ impl State {
         self.clear_chat();
         self.show_draft(&V::Null);
         self.chat.talk = talk;
+        self.chat.placed = true;
         self.leave_project_panel();
         self.set_draft_folder(folder);
         if self.page == Page::Chat && (talk || !self.chat.folder.is_null()) {
@@ -205,6 +206,12 @@ impl State {
     pub fn new_talk(&mut self) {
         self.go(Page::Chat);
         self.begin_chat(V::Null, true);
+    }
+    /// A new chat in Code. Its project is chosen on the empty chat; one is suggested when there is any.
+    pub fn new_code(&mut self) {
+        let folder = self.default_folder();
+        self.go(Page::Chat);
+        self.begin_chat(folder, false);
     }
     pub fn new_chat_in(&mut self, id: &str) {
         let Some(folder) = self.folder(&json!(id)).map(kept) else { return };
@@ -601,7 +608,12 @@ mod tests {
         assert!(s.chat.talk && s.chat.folder.is_null());
         s.next_mode();
         assert_eq!(s.chat.mode, Default::default());
-        // a project's own new chat leaves it
+        // Code's new chat leaves it, and suggests the project of the newest chat without asking for a folder
+        s.new_code();
+        assert!(!s.chat.talk && s.modal.is_none());
+        assert_eq!(s.chat.folder["id"], "f-a");
+        s.new_talk();
+        // so does a project's own
         s.new_chat_in("f-c");
         assert!(!s.chat.talk && s.chat.folder["id"] == "f-c");
         // the chat that opens says which it is
@@ -614,6 +626,19 @@ mod tests {
         s.set_folders(json!([folder("a")]));
         s.set_chats(json!([chat("talk", &V::Null), chat("0", &folder("a"))]));
         assert!(s.chat.talk && s.chat.folder.is_null());
+    }
+    #[test]
+    fn a_new_chat_in_code_stays_there_without_any_project() {
+        let mut s = State::default();
+        s.set_folders(json!([]));
+        s.set_chats(json!([chat("talk", &V::Null)]));
+        assert!(s.chat.talk);
+        s.new_code();
+        // the lists are read again when the chat page opens
+        s.set_chats(s.chats.clone());
+        assert!(!s.chat.talk && s.chat.folder.is_null());
+        s.set_folders(json!([folder("a")]));
+        assert_eq!(s.chat.folder["id"], "f-a");
     }
     #[test]
     fn a_folder_added_from_the_sidebar_leaves_the_open_chat_where_it_is() {

@@ -144,6 +144,7 @@ fn replay_server_pages(cx: &mut TestAppContext) {
         }
         for (scene, name, method, path) in [
             ("engine-stopped", "engine-start", "POST", "/m/v1/server/start"),
+            ("engine-stopped", "engine-start-model-0", "POST", "/m/v1/server/start"),
             ("engine-idle", "engine-load", "POST", "/m/v1/server/load"),
             ("engine-versions", "engine-switch-1", "GET", "/m/v1/engine/fit?tag=v0.7.2"),
             ("models-transfer", "model-pause-2", "DELETE", "/m/v1/models/download/Mistral-24B.basalt"),

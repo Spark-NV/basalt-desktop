@@ -100,12 +100,26 @@ impl State {
     /// Make `alias` the model that runs: start the engine with it, or load it into the running engine, or restart
     /// the engine when it was started before this model was in its config.
     pub fn start_model(&mut self, alias: &str, name: &str) {
+        self.start_and(alias, name, false);
+    }
+    /// The Start button of a model on the Engine page: the model runs, and the person stays where they are.
+    pub fn run_model(&mut self, alias: &str, name: &str) {
+        if alias.is_empty() {
+            // an entry without an alias cannot be asked for by name: the engine loads the first one by itself
+            return self.server_op_for("start", None);
+        }
+        self.start_and(alias, name, true);
+    }
+    fn start_and(&mut self, alias: &str, name: &str, stay: bool) {
         if self.switching() {
             return;
         }
         self.choose_model(alias);
         self.cache.insert(WANT.into(), json!(alias));
         self.cache.remove(STAY);
+        if stay {
+            self.cache.insert(STAY.into(), json!(true));
+        }
         self.cache.remove("want-sent");
         self.cache.remove("want-started");
         if self.server["state"] == "running"
@@ -169,10 +183,7 @@ impl State {
             return;
         }
         match text(&self.server["state"]) {
-            "failed" => {
-                self.cache.remove(WANT);
-            }
-            "stopped" => match self.data("want-started").as_bool() {
+            "stopped" | "failed" => match self.data("want-started").as_bool() {
                 // the engine ended after it was asked to start: the person sees why on the Engine page
                 Some(true) => {
                     self.cache.remove(WANT);
@@ -403,6 +414,38 @@ mod tests {
         s.frame = unloaded;
         s.drive_model();
         assert_eq!(posts(&s)[1], json!(["POST", "/v1/load", {"model":"qwen3"}]));
+    }
+    #[test]
+    fn a_model_started_on_the_engine_page_runs_without_opening_a_chat() {
+        for before in ["stopped", "failed"] {
+            let mut s = state(json!([]));
+            s.server = json!({"state":before});
+            s.frame = V::Null;
+            s.page = Page::Engine;
+            s.run_model("qwen3", "Qwen3");
+            assert_eq!(posts(&s), [json!(["POST", "/m/v1/server/start", {"lazy":true}])], "{before}");
+            s.cache.remove("engine-busy");
+            s.cache.insert(STARTED_EMPTY.into(), json!(true));
+            s.server = json!({"state":"running"});
+            s.frame = json!({"models":[
+                {"id":"qwen4","status":{"value":"unloaded"}},
+                {"id":"qwen3","status":{"value":"unloaded"}}]});
+            s.drive_model();
+            assert_eq!(*posts(&s).last().unwrap(), json!(["POST", "/v1/load", {"model":"qwen3"}]));
+            s.cache.remove("engine-busy");
+            s.frame["models"][1]["status"]["value"] = json!("loaded");
+            s.drive_model();
+            assert!(s.data(WANT).is_null() && s.page == Page::Engine);
+        }
+        // an engine that fails to start is not started again by itself
+        let mut s = state(json!([]));
+        s.server = json!({"state":"stopped"});
+        s.run_model("qwen4", "");
+        s.cache.remove("engine-busy");
+        s.server = json!({"state":"failed"});
+        s.drive_model();
+        assert!(s.data(WANT).is_null());
+        assert_eq!(posts(&s).len(), 1);
     }
     #[test]
     fn a_model_the_running_engine_does_not_know_asks_for_a_restart() {

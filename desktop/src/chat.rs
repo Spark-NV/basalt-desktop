@@ -14,6 +14,8 @@ pub struct Conversation {
     pub folder: V,
     /// It is in Chat: talk with the model, with no folder and no tools.
     pub talk: bool,
+    /// The person began it, in Chat or in Code: it stays there.
+    pub(crate) placed: bool,
     pub turns: Vec<V>,
     /// The files the reply that runs is writing.
     pub writing: Writing,

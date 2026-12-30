@@ -84,7 +84,7 @@ fn sidebar_menus_toggle_dismiss_and_leave_the_right_panel_open(cx: &mut TestAppC
         })
     });
     win.run_until_parked();
-    let dots = point(px(232.), px(304.));
+    let dots = point(px(232.), px(266.));
     let machine = point(px(86.), px(820.));
     win.simulate_mouse_move(dots, None, Default::default());
     for open in [true, false, true] {
@@ -137,7 +137,7 @@ fn sidebar_menus_toggle_dismiss_and_leave_the_right_panel_open(cx: &mut TestAppC
     });
     win.simulate_click(dots, Default::default());
     win.run_until_parked();
-    win.simulate_click(point(px(43.), px(113.)), Default::default());
+    win.simulate_click(point(px(43.), px(75.)), Default::default());
     win.run_until_parked();
     win.update(|_, cx| {
         let s = &view.read(cx).s;
@@ -217,8 +217,8 @@ fn keyboard_opens_the_history_popover_and_rename_stays_on_the_original_chat(cx: 
         })
     });
     win.run_until_parked();
-    // Hide, New chat, Models, Engine, New chat in Chat, Add a folder, the project and its three dots, then the chat and its own.
-    win.simulate_keystrokes("tab tab tab tab tab tab tab tab tab tab");
+    // Hide, Models, Engine, New chat in Chat, New chat in Code, the project and its three dots, then the chat and its own.
+    win.simulate_keystrokes("tab tab tab tab tab tab tab tab tab");
     let activate = |win: &mut gpui::VisualTestContext| {
         win.simulate_keystrokes("enter");
         win.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
@@ -292,7 +292,7 @@ fn history_menu_at_the_last_visible_row_is_clickable_over_the_footer(cx: &mut Te
         let s = &view.read(app).s;
         assert!(!s.menu);
         assert_eq!(s.modal.as_deref(), Some("delete-chat"));
-        assert_eq!(s.data("selected-chat")["id"], "8");
+        assert_eq!(s.data("selected-chat")["id"], "9");
         assert!(s.outbox.is_empty());
     });
     win.simulate_keystrokes("escape");
@@ -388,8 +388,8 @@ fn the_keyboard_reaches_projects_and_their_menu(cx: &mut TestAppContext) {
     let (view, win) = window(cx, Page::Chat);
     win.simulate_resize(size(px(1360.), px(860.)));
     edit(&view, win, |s| projects(s, 1));
-    // Hide, New chat, Models, Engine, New chat in Chat, Add a folder, then the first project
-    win.simulate_keystrokes("tab tab tab tab tab tab tab");
+    // Hide, Models, Engine, New chat in Chat, New chat in Code, then the first project
+    win.simulate_keystrokes("tab tab tab tab tab tab");
     enter(win);
     assert!(win.debug_bounds("chat-0").is_none(), "folded");
     enter(win);
@@ -413,8 +413,7 @@ fn a_new_chat_names_its_project_in_the_composer_until_it_begins(cx: &mut TestApp
     let (view, win) = window(cx, Page::Chat);
     win.simulate_resize(size(px(1280.), px(800.)));
     edit(&view, win, |s| projects(s, 2));
-    win.simulate_click(point(px(100.), px(74.)), Default::default());
-    win.run_until_parked();
+    click(win, "new-code");
     win.simulate_input("half a thought");
     win.update(|_, app| assert_eq!(view.read(app).s.chat.folder["id"], "f-one", "the newest chat's"));
     click(win, "menu-project-menu");
@@ -444,12 +443,13 @@ fn without_projects_the_first_folder_is_asked_for(cx: &mut TestAppContext) {
         s.set_folders(json!([]));
     });
     assert!(win.debug_bounds("menu-project-menu").is_none());
-    for name in ["pick-first", "add-project"] {
-        click(win, name);
-        win.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("project"), "{name}"));
-        win.simulate_keystrokes("escape");
-        win.run_until_parked();
-    }
+    // Code's button shows the empty chat, where the folder is chosen
+    click(win, "new-talk");
+    assert!(win.debug_bounds("pick-first").is_none());
+    click(win, "new-code");
+    win.update(|_, app| assert!(view.read(app).s.modal.is_none()));
+    click(win, "pick-first");
+    win.update(|_, app| assert_eq!(view.read(app).s.modal.as_deref(), Some("project")));
 }
 
 fn draws(win: &mut VisualTestContext, ms: u64) -> usize {
@@ -586,7 +586,7 @@ fn chat_has_its_own_list_and_no_sign_of_a_project(cx: &mut TestAppContext) {
         s.set_chats(V::Array(chats));
     });
     let top = |win: &mut VisualTestContext, name| win.debug_bounds(name).unwrap_or_else(|| panic!("{name}")).top();
-    let order = ["new-talk", "chat-loose", "add-project", "project-f-one"].map(|name| top(win, name));
+    let order = ["new-talk", "chat-loose", "new-code", "project-f-one"].map(|name| top(win, name));
     assert!(order.is_sorted(), "{order:?}");
     assert!(win.debug_bounds("menu-project-menu").is_some() && win.debug_bounds("menu-mode").is_some());
     click(win, "new-talk");

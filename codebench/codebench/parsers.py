@@ -37,7 +37,8 @@ def python(out, _):
             errors.append(error(":".join(where[-1]) if where else name[17:], last))
             continue
         name = name.split(".")[-1]
-        pair = re.match(r"AssertionError: (.+?) (?:!=|not greater than|is not|== ) ?(.+)$", first)
+        pair = re.match(r"AssertionError: (.+?) (?:!=|not greater than|is not|== ) ?(.+)$", first) \
+            or re.match(r"assert (?!not )(.+?) == (.+)$", first)
         if re.search(r"AssertionError: \S+ not raised|DID NOT RAISE", first):
             fails.append(fail(name, "unchecked", text=first))
         elif first.startswith(("AssertionError", "assert")):
@@ -69,6 +70,22 @@ def rust(out, _):
             own = re.search(r"panicked at (src/\S+?):?\n", body)
             fails.append(fail(name, "crash" if own else "", text=body))
     return sum(s == "ok" for _, s in tests), len(tests), errors if not tests else [], fails
+
+
+def kotlin(out, _):
+    return 0, 0, [error(where, text) for where, text in re.findall(
+        r"(?m)^(?:file:/*)?(\S+?\.kt:\d+:\d+):? error: (.+)$", out)], []
+
+
+def checks(out):
+    """The marks that the shared test boxes print: [pass] NAME, [fail] NAME, and what was wanted and got below it."""
+    passed = len(re.findall(r"(?m)^\[pass\] ", out))
+    fails = []
+    for name, body in re.findall(r"(?m)^\[fail\] (.*)\n((?:  .*(?:\n|$))*)", out + "\n"):
+        said = dict(re.findall(r"(?m)^  (want|got|crashed): (.*)$", body))
+        fails.append(fail(name, "crash" if "crashed" in said else "", said.get("want"), said.get("got"),
+                          said.get("crashed") or body))
+    return passed, passed + len(fails), [], fails
 
 
 def go(out, all_tests):
@@ -198,11 +215,16 @@ def cpp(out, _):
     return int(ok[1]) if ok else 0, total, [], fails
 
 
-READERS = {"python": python, "rust": rust, "go": go, "java": java, "javascript": javascript, "cpp": cpp}
+READERS = {"python": python, "rust": rust, "go": go, "java": java, "javascript": javascript, "cpp": cpp,
+           "c": cpp, "kotlin": kotlin}
 
 
 def read(language, output, all_tests=""):
-    passed, total, errors, fails = READERS[language](ANSI.sub("", output), ANSI.sub("", all_tests or ""))
+    output = ANSI.sub("", output)
+    if re.search(r"(?m)^\[(pass|fail)\] ", output):
+        passed, total, errors, fails = checks(output)
+    else:
+        passed, total, errors, fails = READERS[language](output, ANSI.sub("", all_tests or ""))
     seen, own = set(), []
     for e in errors:
         if e["text"] not in seen:

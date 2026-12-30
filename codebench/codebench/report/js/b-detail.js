@@ -25,11 +25,13 @@ async function paintDetail() {
   const shared = await unpack(`t${t.i}`), texts = await Promise.all(open.runs.map(i => unpack(`r${i}-${t.i}`)));
   if (open.now !== now) return;
   if (open.tab === "exercise") return body.replaceChildren(h("pre.text", { style: { "max-height": "none" } }, shared.instructions || "No text."));
-  if (open.tab === "official") return body.replaceChildren(h("p.soft", "The models never saw these: the box they worked in held neither the answer nor a way to look one up."), section("Official answer", files(shared.official, t.language)), section("Tests", files(shared.tests, t.language)));
+  if (open.tab === "official") return body.replaceChildren(h("p.soft", "The models never saw these: the box they worked in held neither the answer nor a way to look one up."), repairs(t) && texts[0] && fixes("The official repair", texts[0].before, shared.official, t.language), section("Official answer", files(shared.official, t.language)), section("Tests", files(shared.tests, t.language)));
   const columnsOf = open.runs.map((i, k) => h("div.stack", { style: { gap: "14px", "min-width": 0 } }, open.runs.length > 1 && h("h3", who(D.runs[i])), pane(cell[`${i}-${t.i}`], texts[k], t)));
   body.replaceChildren(open.runs.length > 1 ? h("div.two", columnsOf) : columnsOf[0]);
 }
 const section = (name, ...inner) => h("section.stack", h("h3", name), inner);
+const repairs = t => D.suites[t.suite].repairs;
+const fixes = (name, before, after, language) => section(name, Object.entries(before).map(([n, text]) => h("div", h("div.file", n), diff(text, after[n] || "", language))));
 const files = (all, language) => { const list = Object.entries(all || {}); return list.length ? list.map(([name, text]) => h("div", h("div.file", name), code(text, language))) : h("p.soft", "None."); };
 function pane(r, x, t) {
   if (r.broke) return h("div.note.o", h("span.strong", "Not judged"), h("span", r.broke));
@@ -39,7 +41,7 @@ function pane(r, x, t) {
   const tries = r.tries.length > 1 && h("div.row", h("span.seg", r.tries.map((q, i) => h("button", { "aria-pressed": i === k, onclick: () => { open.try = i; paintDetail(); } }, `Try ${i + 1}: ${q.passed ? "passed" : "failed"}`))));
   const facts = h("p.soft.small.num", [time(a.seconds), `${big(a.tokens)} tokens`, a.thinking ? `${big(a.thinking)} of them thinking` : null, a.wait !== null ? `first word after ${time(a.wait)}` : null, `${fmt(a.lines)} lines`, y.calls.length > 1 ? `${y.calls.length} replies` : null].filter(Boolean).join(" · "));
   const inner = {
-    answer: () => [k > 0 && section("What changed since the first try", Object.entries(y.files).map(([n, text]) => h("div", h("div.file", n), diff(x.tries[k - 1].files[n] || "", text, t.language)))), section(k > 0 ? "The whole answer" : "The answer", files(y.files, t.language))],
+    answer: () => [repairs(t) && fixes("What it changed in the code it was given", x.before, y.files, t.language), k > 0 && section("What changed since the first try", Object.entries(y.files).map(([n, text]) => h("div", h("div.file", n), diff(x.tries[k - 1].files[n] || "", text, t.language)))), section(k > 0 ? "The whole answer" : "The answer", files(y.files, t.language))],
     tests: () => [y.fails.length > 0 && section(plural(y.fails.length, "failed test"), y.fails.slice(0, 30).map(f => h("div.note.o", h("span.strong", f.name || "Unnamed test"), (f.want !== null && f.want !== undefined) || (f.got !== null && f.got !== undefined) ? h("dl.gloss", { style: { "grid-template-columns": "80px 1fr" } }, h("dt", "Wanted"), h("dd.mono.small", { style: { "white-space": "pre-wrap", "overflow-wrap": "anywhere" } }, String(f.want ?? "–")), h("dt", "Got"), h("dd.mono.small", { style: { "white-space": "pre-wrap", "overflow-wrap": "anywhere" } }, String(f.got ?? "–"))) : f.text && h("span.mono.small", { style: { "white-space": "pre-wrap", "overflow-wrap": "anywhere" } }, String(f.text).slice(0, 1200))))),
       y.errors && y.errors.length > 0 && section("Errors", y.errors.slice(0, 12).map(e => h("div.note.o.mono.small", { style: { "white-space": "pre-wrap", "overflow-wrap": "anywhere" } }, e.where && h("span.dim", e.where), e.text))), section("Everything the test run printed", h("pre.text", y.output || "It printed nothing."))],
     thinking: () => y.calls.map((c, i) => section(y.calls.length > 1 ? `Reply ${i + 1} of ${y.calls.length}${c.why ? `: ${c.why}` : ""}` : "Before the answer", c.thinking ? h("pre.text", { style: { "max-height": "70vh" } }, c.thinking) : h("p.soft", "It answered without thinking out loud."), h("details", h("summary", "The reply itself"), h("pre.text", c.reply || c.error || "Nothing.")))),

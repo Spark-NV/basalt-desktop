@@ -185,7 +185,8 @@ def one_model(session, info, suite, tasks, run, progress):
         process = box.start(name, suite.tag, [
             (work / "exercises", "/exercises", False), (work / "job.json", "/job.json", False),
             (work / "settings.json", "/settings.json", False), (suite.here, "/suite", False),
-            (short, "/bridge", False), (out, "/out", True)], ["bash", "/suite/inside.sh"], stdout=log, stderr=log)
+            (suites.INSIDE, "/inside", False), (short, "/bridge", False), (out, "/out", True)], suite.command,
+            stdout=log, stderr=log)
         try:
             with open(events) as f:
                 follow(session, run, tasks, bridge, progress, process, f)

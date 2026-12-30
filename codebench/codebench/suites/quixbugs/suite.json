@@ -1,0 +1,15 @@
+{
+  "name": "QuixBugs",
+  "about": "40 classic algorithms, each in Python and Java, with a bug on one single line. The model has to find and fix it. From a contest where people had one minute for each.",
+  "difficulty": 1,
+  "difficulty_word": "Easy",
+  "fame": "Well known among researchers. The algorithms are famous, so models know what right looks like.",
+  "languages": ["java", "python"],
+  "count": 80,
+  "tries": 2,
+  "try_note": "After a failed first try the model sees the test errors and may try once more.",
+  "quirk": "The Java programs come without a description, so the model also gets the one from the Python version. Two very slow Python checks are left out, as the suite itself does.",
+  "repairs": true,
+  "source": "https://github.com/jkoppel/QuixBugs",
+  "download": "about 1 MB, and a test box of about 1.5 GB shared with other suites"
+}

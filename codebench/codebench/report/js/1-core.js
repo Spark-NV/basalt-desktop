@@ -91,18 +91,9 @@ function luck(a, b) {
 }
 
 // ---- runs, exercises, results
-const many = D.sessions.length > 1;
-const SESSION = Object.fromEntries(D.sessions.map(x => [x.id, x]));
 D.runs.forEach((r, i) => {
   r.i = i;
-  r.suite = SESSION[r.session].suite;
-  const twice = D.runs.filter(o => o.session === r.session && o.model === r.model).length > 1;
-  r.name = r.model + (r.effort && (twice || many) ? ` (${r.effort})` : "");
-  const again = many && D.runs.filter(o => o.model === r.model && o.effort === r.effort).length > 1;
-  if (again) {
-    const t = new Date(SESSION[r.session].created);
-    r.name += `, ${t.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${t.toTimeString().slice(0, 5)}`;
-  }
+  r.name = r.model + (r.effort && D.runs.filter(o => o.model === r.model).length > 1 ? ` (${r.effort})` : "");
   // A colour belongs to a run for good. Past eight there are no more that everyone can tell apart.
   r.color = `var(--s${i < 8 ? i : 8})`;
 });

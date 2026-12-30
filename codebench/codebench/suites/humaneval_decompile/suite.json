@@ -1,0 +1,14 @@
+{
+  "name": "HumanEval-Decompile",
+  "about": "Reverse engineering: the model gets only the machine instructions of a function and has to write C or C++ code that does the same. 162 C and 164 C++ functions, each at four compiler settings.",
+  "difficulty": 4,
+  "difficulty_word": "Very hard",
+  "fame": "Known to people who work on decompilers, little known otherwise.",
+  "languages": ["c", "cpp"],
+  "count": 1304,
+  "tries": 2,
+  "try_note": "After a failed first try the model sees the test errors and may try once more. Published scores allow one try, so compare those with the first-try score.",
+  "quirk": "O0 to O3 is how hard the compiler worked to make the code fast: O0 follows the source line by line, O3 rearranges the most and is the hardest to read. As in the original, numbers that the compiler stored outside the function are not shown, so about a third of the exercises need a guess. Two functions whose tests check nothing were left out.",
+  "source": "https://github.com/albertan017/LLM4Decompile",
+  "download": "about 18 MB, and a test box of about 1.5 GB shared with other suites"
+}

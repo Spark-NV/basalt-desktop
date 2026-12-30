@@ -1,0 +1,15 @@
+{
+  "name": "DebugBench",
+  "about": "LeetCode solutions with one to four bugs planted in them, from a missing bracket to wrong logic, in C++, Java and Python. The model has to repair them.",
+  "difficulty": 2,
+  "difficulty_word": "Medium",
+  "fame": "Known among researchers. The LeetCode problems themselves are famous, the planted bugs are not.",
+  "languages": ["cpp", "java", "python"],
+  "count": 2274,
+  "tries": 2,
+  "try_note": "After a failed first try the model sees the test errors and may try once more.",
+  "quirk": "The original sends each answer to LeetCode's website. Here everything stays on this computer: an answer must get the problem's own examples right. Only exercises are used where the official repair passes those examples and the planted bug fails them. A repair can still miss a case that LeetCode would catch, so scores run higher than published ones.",
+  "repairs": true,
+  "source": "https://github.com/thunlp/DebugBench",
+  "download": "about 25 MB, and a test box of about 1.5 GB shared with other suites"
+}

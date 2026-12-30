@@ -1,0 +1,14 @@
+{
+  "name": "Kotlin HumanEval",
+  "about": "161 short functions to write in Kotlin from a description. JetBrains rewrote the famous HumanEval set for Kotlin by hand and fixed its mistakes.",
+  "difficulty": 2,
+  "difficulty_word": "Medium",
+  "fame": "The Python original is one of the most famous of all. The Kotlin version is little known.",
+  "languages": ["kotlin"],
+  "count": 161,
+  "tries": 2,
+  "try_note": "After a failed first try the model sees the test errors and may try once more. JetBrains' published scores allow one try, so compare those with the first-try score.",
+  "quirk": "Every check runs, where the original stops at the first that fails; what counts as passed is the same.",
+  "source": "https://huggingface.co/datasets/JetBrains/Kotlin_HumanEval",
+  "download": "about 1 MB, and a test box of about 1.5 GB shared with other suites"
+}

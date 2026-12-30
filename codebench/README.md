@@ -23,6 +23,8 @@ It needs Linux, Python 3.11, Docker and a running Basalt engine, and no Python p
    model's opinion.
 5. `report/` writes `report.html`: its own data, styles, fonts and code in one file that opens without a network.
 
+A report of several tests takes a model's tests together, and the newest result of an exercise counts.
+
 A result counts as "not judged" when the tools or Basalt failed rather than the model. `resume` tries those again.
 
 ## Where things are
@@ -31,6 +33,7 @@ A result counts as "not judged" when the tools or Basalt failed rather than the 
 | --- | --- |
 | `codebench/basalt.py` | The only file that knows Basalt: address, key, models, loading |
 | `codebench/suites/<name>/` | One folder for each suite |
+| `codebench/inside/` | The driver, judge and test box that most suites share |
 | `codebench/report/js`, `css` | The report, one file for each view, joined in order of name |
 | `desktop/src/codebench.rs`, `ui/codebench_view.rs`, `host/codebench.rs` | The page in the app |
 | `$XDG_DATA_HOME/basalt-codebench` | Downloads, tests and reports (`CODEBENCH_HOME` moves it) |
@@ -38,27 +41,64 @@ A result counts as "not judged" when the tools or Basalt failed rather than the 
 Every other part of the app only has a line or two for the page: the `CodeBench` page and state field, its sidebar
 entry, its count field, and the `codebench` channel. `desktop/build.rs` embeds this folder in the app.
 
+## The suites
+
+| Suite | Difficulty | What the model does |
+| --- | --- | --- |
+| `quixbugs` | Easy | Finds a one-line bug in a classic algorithm, in Python or Java |
+| `debugbench` | Medium | Repairs one to four planted bugs in C++, Java or Python |
+| `kotlin_humaneval` | Medium | Writes a short Kotlin function from its description |
+| `aider_polyglot` | Hard | Solves Exercism exercises in six languages, with Aider's own code |
+| `humaneval_decompile` | Very hard | Writes C or C++ from machine instructions |
+
+`debugbench` is judged on LeetCode's website by its makers. Here the examples of each problem judge it. The lists in
+`debugbench/proven/` name the exercises where that works: the official repair passes and the planted bug fails.
+
 ## Adding a suite
 
 Add a folder to `codebench/suites/`. Nothing else has to change: the page, the command line and the report find it.
 
 `suite.json` says what the page and the report show: `name`, `about`, `difficulty` (1 to 5), `difficulty_word`, `fame`
 (how likely models have seen it), `languages`, `count`, `tries`, `try_note`, `source`, `download` (its size on disk).
-Optional: `quirk`, something a reader of the report should know, and `follow_ups`, pairs of a marker text and a label
-for messages that the suite's own tools send.
+Optional: `quirk`, something a reader of the report should know; `repairs`, true when the model gets faulty code to mend,
+so that the report shows what it changed; and `follow_ups`, pairs of a marker text and a label for messages that the
+suite's own tools send.
+
+### One that asks for one file and tests it
+
+Most suites do. `suite.py` holds a class `Suite` based on `suites/plain.py` with three methods: `fetch(say)` and
+`fetched()` as below, and `exercises()`, which returns a list of what `exercise(...)` makes: the prompt, the file to
+write, the official answer, the tests, and the commands that run them. Everything else is in `codebench/inside/`: the
+driver, the judge, the self-test and one test box with Python, Java, Kotlin, C and C++. A suite with other needs
+overrides `build_files()`.
+
+A command that ends with 0 is a pass. For the report to count tests, print marks, with details below a failed one:
+
+```text
+[pass] gcd(17, 0)
+[fail] gcd(35, 21)
+  want: 7
+  got: 21
+```
+
+`crashed: why` stands in place of `want` and `got` when the code stopped with an error. The suite's own folder is
+`/suite` in the box; keep such runners in its `box` folder.
+
+### One that brings its own tools
 
 `suite.py` holds a class `Suite` based on `suites/base.py`:
 
-- `fetch(say)` downloads the exercises, pinned to one commit. `fetched()` says whether they are there.
+- `fetch(say)` downloads the exercises, pinned to one version. `fetched()` says whether they are there.
 - `build_files()` returns what the Docker image is built from. Never put an exercise or an answer in it.
 - `tasks()` lists the exercises: `id` (`language/name`), `language`, `title`, `blurb`, `instructions`, `tests`,
   `official`, and `level` and `topic` where the suite has them, which become filters in the report.
 - `stage(ids, dest)` writes clean copies without their answers.
 - `model_settings(run)` returns what the driver needs to know about a model.
 - `selftest()` proves the tools: every official answer passes, and nothing passes untouched.
+- `command` starts the suite's driver in the container.
 
-`inside.sh` starts the suite's driver in the container. The driver reads `/job.json`, runs the exercises in
-`/exercises`, talks to the model through `/bridge`, and appends events to `/out/events.jsonl`:
+The driver reads `/job.json`, runs the exercises in `/exercises`, talks to the model through `/bridge`, and appends
+events to `/out/events.jsonl`:
 
 | Event | Fields |
 | --- | --- |
@@ -67,14 +107,16 @@ for messages that the suite's own tools send.
 | `done` | `id` |
 | `broke` | `id`, `why`: the tools failed, not the model |
 
-A language that `parsers.py` cannot read yet needs a reader there, which finds the tests that passed and failed.
+A language that `parsers.py` cannot read yet needs a reader there, which finds compiler errors and, where the tests
+print no marks, the tests that passed and failed.
 
 ## Checks
 
 ```bash
 python3 -m unittest discover -s codebench/tests
-PYTHONPATH=codebench python3 -m codebench selftest aider_polyglot
+PYTHONPATH=codebench python3 -m codebench selftest quixbugs
 ```
 
-The second one needs Docker and takes some minutes. To remove everything: delete the data folder above and
+The second one needs Docker and takes some minutes for the bigger suites. To remove everything: delete the data folder
+above and
 `docker rmi $(docker images -q 'basalt-codebench-*')`.

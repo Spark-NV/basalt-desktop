@@ -15,7 +15,15 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from codebench import analyze, basalt, bridge, cli, engine, parsers, pick, report, store  # noqa: E402
+from codebench import analyze, basalt, bridge, cli, engine, parsers, pick, report, store, suites  # noqa: E402
+from codebench.suites import plain  # noqa: E402
+from codebench.suites.debugbench import suite as debugbench  # noqa: E402
+from codebench.suites.humaneval_decompile import suite as decompile  # noqa: E402
+from codebench.suites.kotlin_humaneval import suite as kotlin  # noqa: E402
+
+sys.path.insert(0, str(suites.INSIDE))
+import driver  # noqa: E402
+import judge  # noqa: E402
 
 GO_WRONG = "--- FAIL: TestSum (0.00s)\n    sum_test.go:12: Sum(1) = 2, want 3\nFAIL\n"
 GO_ALL = "=== RUN   TestSum\n--- FAIL: TestSum (0.00s)\n=== RUN   TestOne\n--- PASS: TestOne (0.00s)\nFAIL\n"
@@ -99,6 +107,99 @@ class Reading(unittest.TestCase):
         pairs = [("800", "8.0"), ("1600", "16.0"), ("2160", "21.6"), ("1520", "14.4")]
         self.assertTrue(analyze.one_scale([{"want": w, "got": g} for w, g in pairs]))
         self.assertFalse(analyze.one_scale([{"want": w, "got": g} for w, g in pairs[2:]]))
+
+
+    def test_marks_are_read_the_same_in_every_language(self):
+        out = "[pass] f(1)\n[fail] f(2)\n  want: [4]\n  got: [5]\n[fail] f(3)\n  crashed: Timeout after 10 s\n"
+        for language in ("c", "java", "kotlin", "python"):
+            r = parsers.read(language, out)
+            self.assertEqual((r["passed"], r["total"], r["errors"]), (1, 3, []))
+            self.assertEqual((r["fails"][0]["want"], r["fails"][0]["got"]), ("[4]", "[5]"))
+            self.assertEqual([analyze.kind_of(f) for f in r["fails"]], ["logic", "slow"])
+
+    def test_a_kotlin_compiler_error_is_found(self):
+        r = parsers.read("kotlin", "Solution.kt:3:5: error: unresolved reference 'foo'.\n    foo()\n    ^^^\n")
+        self.assertEqual(r["errors"], [{"where": "Solution.kt:3:5", "text": "unresolved reference 'foo'."}])
+
+
+class SharedBox(unittest.TestCase):
+    """The driver and judge that most suites share."""
+
+    def exercise(self, **more):
+        test = "from a import f\ngood = f() == 1\n" \
+               "print('[pass] f' if good else '[fail] f')\nraise SystemExit(not good)"
+        return plain.exercise("python/a", "A", "Do it", "f", "a.py", "", "def f(): return 1\n", {"t.py": test},
+                              [([sys.executable, "-B", "t.py"], 5)], **more)
+
+    def test_an_answer_is_judged_by_running_it(self):
+        e = self.exercise()
+        self.assertTrue(judge.judge(e, e["official"])["passed"])
+        wrong = judge.judge(e, {"a.py": "def f(): return 2\n"})
+        self.assertEqual((wrong["passed"], wrong["output"]), (False, "[fail] f\n"))
+        self.assertFalse(judge.judge(e, e["files"])["passed"])
+
+    def test_a_program_that_never_ends_is_stopped(self):
+        e = {**self.exercise(), "steps": [{"run": [sys.executable, "-c", "while True: pass"], "seconds": 0.3}]}
+        seen = judge.judge(e, e["files"])
+        self.assertEqual((seen["passed"], seen["timeout"]), (False, True))
+
+    def test_many_answers_leave_no_file_open(self):
+        e = {**self.exercise(), "steps": [{"run": ["true"], "seconds": 5}]}
+        before = len(os.listdir("/proc/self/fd"))
+        for _ in range(5):
+            judge.judge(e, e["files"])
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+
+    def test_the_block_with_the_answer_is_taken(self):
+        reply = "Use it so:\n```python\ndef gcd(a, b):\n    pass\n```\nand run\n```sh\npython x.py\n```"
+        self.assertEqual(driver.code_in(reply, "gcd"), "def gcd(a, b):\n    pass\n")
+        self.assertIsNone(driver.code_in("I cannot do that.", "gcd"))
+
+    def test_the_box_gets_no_answer_unless_a_self_test_asks(self):
+        class One(plain.Plain):
+            exercises = lambda _: [self.exercise(notes={"why.txt": "secret"})]
+        suite = One({}, None, None)
+        with tempfile.TemporaryDirectory() as d:
+            for answers in (False, True):
+                suite.stage(["python/a"], Path(d), answers)
+                staged = (Path(d) / "python__a/exercise.json").read_text()
+                self.assertEqual("return 1" in staged, answers)
+                self.assertNotIn("secret", staged)
+        self.assertEqual(suite.tasks()[0]["official"]["why.txt"], "secret")
+
+
+class Suites(unittest.TestCase):
+    def test_each_says_what_the_page_shows(self):
+        for name in suites.names():
+            info = suites.get(name).info
+            for key in ("name", "about", "difficulty_word", "fame", "try_note", "source", "download"):
+                self.assertTrue(info[key], (name, key))
+            self.assertTrue(set(info["languages"]) <= set(report.LANGUAGES) & set(parsers.READERS), name)
+        levels = [suites.get(name).info["difficulty"] for name in suites.names()]
+        self.assertEqual(levels, sorted(levels))
+
+    def test_leetcode_examples_become_calls(self):
+        c = debugbench.case('Input: s = "a, b = 1", k = [[1],[2]]\nOutput: [true, null]\nExplanation: So.')
+        self.assertEqual((c["given"], c["want"]), ([("s", "a, b = 1"), ("k", [[1], [2]])], [True, None]))
+        self.assertIsNone(debugbench.case("Input: a tree\nOutput: 3"))
+        code = "class Solution {\n  int go(int n) { return n; }\n" \
+               "  public int sum(int[] nums, int k) { return go(k); }\n}"
+        self.assertEqual(debugbench.method_of("java", code, ["nums", "k"]), "sum")
+
+    def test_kotlin_checks_go_on_after_a_wrong_value(self):
+        text = kotlin.tests(
+            'fun main() {\n    var arg00: Int = 5\n    var x0: Int = twice(arg00)\n    var v0: Int = 10\n'
+            '    if (x0 != v0) {\n        throw Exception("Exception -- test case 0 did not pass. x0 = " + x0)\n'
+            '    }\n}')
+        self.assertIn('check("twice(5)")', text)
+        self.assertIn("wrong(v0, x0)", text)
+        self.assertNotIn("throw", text)
+
+    def test_a_decompile_prompt_does_not_show_the_source(self):
+        e = decompile.make({"language": "c", "opt": "O2", "func_dep": "#include <stdio.h>\n", "asm": "func0:\nret\n",
+                            "func": "int func0(int secret) {\n return secret; }", "test": "assert(func0(1) == 1);"}, 3)
+        self.assertEqual(e["id"], "c/003-O2")
+        self.assertNotIn("secret", e["prompt"])
 
 
 class Judging(unittest.TestCase):
@@ -198,11 +299,22 @@ class Reports(Home):
         self.assertNotRegex(page, r"<!--(STYLE|DATA|TEXTS|SCRIPT)-->")
         self.assertNotRegex(page, r"(src|href)=\"?https?:|url\(https?:|@import")
         data = json.loads(re.search(r'id="data">(.*?)</script>', page, re.S)[1])
-        self.assertEqual((len(data["runs"]), len(data["tasks"]), len(data["results"])), (2, 1, 2))
+        self.assertEqual((len(data["runs"]), len(data["tasks"]), len(data["results"])), (1, 1, 1))
         packed = re.search(r'id="r0-0">(.*?)</script>', page)[1]
         told = json.loads(gzip.decompress(base64.b64decode(packed)))
         self.assertIn("</script>", told["tries"][0]["calls"][0]["prompt"])
         self.assertEqual(page.count("</script>"), page.count("<script"), "no text can end a script element")
+
+    def test_the_newest_judged_result_of_a_model_counts(self):
+        old, new = self.session(), self.session("t2")
+        again = store.read(new.result_file("m", "go/a"))
+        store.write(new.result_file("m", "go/a"), {**again, "seconds": 77})
+        self.assertEqual([r["seconds"] for r in report.gather([new, old])[0]["results"]], [77])
+        store.write(new.result_file("m", "go/a"), {**again, "seconds": 77, "broke": "Docker stopped"})
+        self.assertEqual([r["seconds"] for r in report.gather([new, old])[0]["results"]], [8])
+
+    def test_readings_of_two_tests_follow_each_other(self):
+        self.assertEqual(report.after([[5, 1], [6, 1]], [[90, 2], [92, 3]]), [[5, 1], [6, 1], [7, 2], [9, 3]])
 
     def test_messages_of_the_suites_own_tools_are_named(self):
         marks = [["# Fix", "Syntax check"]]

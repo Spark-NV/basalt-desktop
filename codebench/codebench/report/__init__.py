@@ -55,11 +55,12 @@ def thin(samples, n=400):
 
 
 def gather(sessions):
-    """(what the page needs at once, the packed long texts by name)"""
+    """(what the page needs at once, the packed long texts by name). A model's tests become one run; where it did an
+    exercise more than once, the newest result counts."""
     data = {"version": VERSION, "made": datetime.datetime.now().isoformat(timespec="minutes"), "sessions": [],
             "suites": {}, "runs": [], "tasks": [], "results": [],
             "languages": LANGUAGES, "reasons": analyze.REASONS, "closeness": analyze.CLOSENESS}
-    texts, at = {}, {}
+    texts, at, runs, found = {}, {}, {}, {}
     for session in sorted(sessions, key=lambda s: s.id):
         info = session.info
         suite = info["suite"]
@@ -79,17 +80,27 @@ def gather(sessions):
             if not results:
                 continue
             samples = session.samples(run["key"])
-            n = len(data["runs"])
-            data["runs"].append({
-                "session": session.id, "model": run["model"], "effort": run["effort"], "about": run["about"],
-                "load": run.get("load_seconds"), "samples": thin(samples)})
+            n, mine = runs.setdefault((run["model"], run["effort"]), (len(runs), {"load": 0, "samples": []}))
+            mine.update(model=run["model"], effort=run["effort"], about=run["about"],
+                        load=mine["load"] + (run.get("load_seconds") or 0))
+            mine["samples"] = after(mine["samples"], samples)
             for r in results:
                 # judged anew, so that better rules also serve older tests
                 analyze.judge(r["tries"], r["language"], r["before"])
                 task = at[f"{suite['id']}:{r['id']}"]
-                data["results"].append(row(r, n, task, samples))
+                if r.get("broke") and not found.get((n, task), r).get("broke"):
+                    continue
+                found[n, task] = row(r, n, task, samples)
                 texts[f"r{n}-{task}"] = packed(details(r, suite.get("follow_ups", [])))
+    data["runs"] = [{**run, "samples": thin(run["samples"])} for _, run in runs.values()]
+    data["results"] = list(found.values())
     return data, texts
+
+
+def after(old, new):
+    """Readings of a later test, moved to follow the earlier ones as if there had been no pause."""
+    shift = old[-1][0] + 1 - new[0][0] if old and new else 0
+    return old + [[t + shift, *rest] for t, *rest in new]
 
 
 def row(r, run, task, samples):

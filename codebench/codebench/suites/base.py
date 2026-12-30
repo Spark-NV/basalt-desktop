@@ -5,11 +5,17 @@ import os
 import shutil
 import subprocess
 import tarfile
+import urllib.request
+from pathlib import Path
 
 from .. import box
 
+INSIDE = Path(__file__).parent.parent / "inside"
+
 
 class Suite:
+    command = None  # what starts the suite's driver in the box
+
     def __init__(self, info, here, home):
         self.info, self.here, self.home = info, here, home
 
@@ -95,3 +101,12 @@ def git_files(repo, commit, *paths):
     tar = subprocess.run(["git", "-C", str(repo), "archive", commit, *paths], capture_output=True, check=True).stdout
     with tarfile.open(fileobj=io.BytesIO(tar)) as t:
         return [(m.name, m.mode, t.extractfile(m).read()) for m in t if m.isfile()]
+
+
+def file_pinned(url, sha256, dest):
+    """One file, kept only when it is exactly the one expected."""
+    with urllib.request.urlopen(url, timeout=60) as r:
+        data = r.read()
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise RuntimeError(f"{url} is not the version this suite was made for, so nothing was saved.")
+    dest.write_bytes(data)

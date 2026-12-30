@@ -5,12 +5,15 @@ import json
 from pathlib import Path
 
 from .. import store
+from .base import INSIDE  # noqa: F401
 
 HERE = Path(__file__).parent
 
 
 def names():
-    return sorted(p.parent.name for p in HERE.glob("*/suite.json"))
+    """Easiest first."""
+    level = {p.parent.name: json.loads(p.read_text())["difficulty"] for p in HERE.glob("*/suite.json")}
+    return sorted(level, key=lambda name: (level[name], name))
 
 
 def get(name):

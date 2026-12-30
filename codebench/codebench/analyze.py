@@ -69,6 +69,8 @@ def kind_of(f):
     """What one failed test says."""
     if f["kind"] == "unchecked":
         return "unchecked"
+    if f["kind"] == "crash" and re.search(r"(?i)\btimed out\b|\btimeout\b", f["text"]):
+        return "slow"
     if f["kind"] == "crash":
         return "names" if NAMES.search(f["text"]) else "crash"
     text = f["text"]
@@ -114,7 +116,7 @@ def verdict(try_, language, before):
     if calls and calls[-1].get("finish") == "length":
         return make("cut", "far", "The reply hit the length limit before it was complete.")
     if try_["timeout"]:
-        return make("slow", "partly" if share else "far", "The tests were stopped after three minutes.")
+        return make("slow", "partly" if share else "far", "The tests took too long and were stopped.")
     if try_["files"] == before:
         return make("empty", "far", "No file was changed.")
     if seen["errors"]:

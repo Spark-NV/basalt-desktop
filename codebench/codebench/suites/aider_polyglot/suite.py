@@ -1,6 +1,7 @@
 """Aider's polyglot benchmark. Aider's own code asks the model and judges the answers; driver.py only watches it."""
 import hashlib
 import json
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -15,6 +16,7 @@ DUMMY_TEST = ("class DummyTest { @org.junit.jupiter.api.Test void ok() {"
 
 
 class Suite(Base):
+    command = ["bash", "/suite/inside.sh"]
     _all = None
 
     def fetched(self):
@@ -103,7 +105,7 @@ class Suite(Base):
             d = Path(d)
             (d / "out").mkdir()
             self.stage(list(self._files()), d / "exercises", answers=True)
-            box.start("basalt-codebench-selftest", self.tag, [
+            box.start(f"{self.tag.split(':')[0]}-selftest-{os.getpid()}", self.tag, [
                 (d / "exercises", "/exercises", False), (self.here, "/suite", False), (d / "out", "/out", True)],
                 ["bash", "-c", "mkdir -p $HOME; exec python3 /suite/selftest.py"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).wait()

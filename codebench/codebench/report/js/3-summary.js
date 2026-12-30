@@ -108,6 +108,19 @@ function sortable(id, columns, rows, onRow, mark, start = [1, -1]) {
   paint();
   return box;
 }
+/** Easiest suite first. */
+function suiteGrid(rows, results) {
+  const suites = Object.keys(D.suites).filter(k => results.some(r => r.T.suite === k)).sort((p, q) => D.suites[p].difficulty - D.suites[q].difficulty);
+  if (suites.length < 2) return null;
+  const at = (t, k) => tally(results.filter(r => r.run === t.run.i && r.T.suite === k && !r.broke));
+  return h("div.grid", card("", "Solved in each suite", "Easiest suite first. Each square shows the share solved, with the count under it. Click one to see its exercises.", () => heat({
+    rows: rows.map(t => ({ name: t.run.name, node: who(t.run) })), cols: suites.map(k => ({ name: `${D.suites[k].name} (${D.suites[k].difficulty_word.toLowerCase()})` })),
+    at: (i, k) => {
+      const v = at(rows[i], suites[k]);
+      return v.n ? { v: v.score, text: pct(v.score), small: `${v.solved}/${v.n}`, go: () => go({ view: "exercises", runs: [rows[i].run.i], suites: [suites[k]] }), lines: [[pct(v.score), "solved"], [pct(v.firstScore), "right the first time"], [time(v.each), "per exercise"], [big(v.tokens / v.n), "tokens per exercise"]] } : null;
+    } }),
+    () => [["Model", ...suites.map(k => D.suites[k].name)], ...rows.map(t => [t.run.name, ...suites.map(k => { const v = at(t, k); return v.n ? +(100 * v.score).toFixed(1) : null; })])]));
+}
 function summary() {
   const results = shown({ outcomes: false }), rows = byRun(results);
   if (!rows.length) return h("p.empty", "No results for these filters.");
@@ -117,6 +130,7 @@ function summary() {
         () => [["Model", "Solved", "Of", "Score %", "Low %", "High %"], ...rows.map(t => [t.run.name, t.solved, t.n, +(100 * t.score).toFixed(1), +(100 * t.range[0]).toFixed(1), +(100 * t.range[1]).toFixed(1)])]),
       card("", "Solved, repaired or failed", null, () => [outcomeLegend(), stacks(rows.map(t => ({ name: t.run.name, color: t.run.color, text: fmt(t.n), parts: outcomeParts(t).map(p => ({ ...p, go: () => go({ view: "exercises", runs: [t.run.i], outcomes: [Object.keys(OUTCOME).find(k => OUTCOME[k][0] === p.name)] }) })) })), { share: true })],
         () => [["Model", "First try", "On the retry", "Failed"], ...rows.map(t => [t.run.name, t.first, t.solved - t.first, t.failed])]))),
+    suiteGrid(rows, results),
     h("div.models", rows.map(modelCard)),
     h("div.grid", card("", "The race", "Exercises solved as each model's own clock runs. Steeper is quicker; higher is better.", () => [legend(rows.map(t => [t.run.name, t.run.color]), true), lines(race(rows, results), { label: "Exercises solved over time", xName: "minutes worked", yName: "solved", xText: v => fmt(v, v % 1 ? 1 : 0) })],
         () => [["Model", "Minutes", "Solved"], ...race(rows, results).flatMap(l => l.points.map(p => [l.name, +p[0].toFixed(2), p[1]]))]),

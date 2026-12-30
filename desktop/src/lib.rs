@@ -2,7 +2,6 @@ pub mod agent_settings;
 pub mod approvals;
 pub mod asking;
 pub mod benchmark;
-pub mod buddy;
 pub mod cache_settings;
 pub mod changes;
 pub mod chat;
@@ -20,6 +19,7 @@ pub mod git_actions;
 pub mod groups;
 pub mod highlight;
 pub mod html;
+pub mod internet;
 pub mod jobs;
 #[cfg(target_os = "linux")]
 pub mod launcher;

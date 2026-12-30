@@ -141,6 +141,7 @@ pub(super) fn header(s: &State, _width: f32, cx: &Cx) -> (String, Div, Div) {
     let power = Power::read(s);
     let (status, color) = match power {
         Power::Running if models::loading(s) => ("Loading", WARN),
+        Power::Running if s.paused_model().is_some() => ("Model paused", WARN),
         Power::Running if s.nothing_loaded() => ("No model loaded", SOFT),
         _ => power.status(),
     };

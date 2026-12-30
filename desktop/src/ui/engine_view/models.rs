@@ -115,6 +115,7 @@ pub(in super::super) fn model_status(m: &V) -> &'static str {
         "loaded" => "Loaded",
         "loading" => "Loading",
         "failed" => "Failed",
+        "unloaded" if m["idle_unloaded"] == true => "Paused",
         "unloaded" => "Unloaded",
         _ => "Checking",
     }
@@ -125,7 +126,7 @@ pub(in super::super) fn status_color(status: &str) -> u32 {
     match status {
         "Loaded" => GREEN,
         "Failed" => RED,
-        "Starting" | "Stopping" | "Loading" | "Sleeping" => WARN,
+        "Starting" | "Stopping" | "Loading" | "Sleeping" | "Paused" => WARN,
         _ => SOFT,
     }
 }
@@ -139,7 +140,7 @@ fn rows_for(s: &State, power: Power) -> Vec<Model> {
                 continue;
             }
             let status = match model_status(m) {
-                "Unloaded" if s.loading_model().eq_ignore_ascii_case(id) => "Loading",
+                "Unloaded" | "Paused" if s.loading_model().eq_ignore_ascii_case(id) => "Loading",
                 status => status,
             };
             rows.push(Model { id: id.into(), name: display_name(s, id, ""), status });
@@ -284,7 +285,7 @@ pub(super) fn row_actions(status: &str) -> &'static [&'static str] {
     match status {
         "Loaded" => &["sleep", "unload"],
         "Sleeping" => &["wake", "unload"],
-        "Unloaded" | "Failed" => &["load"],
+        "Unloaded" | "Paused" | "Failed" => &["load"],
         _ => &[],
     }
 }
@@ -407,6 +408,7 @@ mod tests {
         assert_eq!(row_actions("Loaded"), ["sleep", "unload"]);
         assert_eq!(row_actions("Sleeping"), ["wake", "unload"]);
         assert_eq!(row_actions("Unloaded"), ["load"]);
+        assert_eq!(row_actions("Paused"), ["load"]);
         assert_eq!(row_actions("Failed"), ["load"]);
         assert!(row_actions("Loading").is_empty());
     }

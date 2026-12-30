@@ -24,6 +24,8 @@ pub enum Kind {
     Work(Folder),
     Sub(Folder),
     Salty,
+    /// Plain chat: no folder and no tools.
+    Talk,
 }
 
 #[derive(Clone, Debug)]
@@ -91,12 +93,27 @@ fn work_tools() -> Vec<Value> {
     ]
 }
 
+fn own_instructions(st: &Settings) -> Option<String> {
+    let own = st.system_prompt.trim();
+    (!own.is_empty()).then(|| format!("The user's own instructions, which apply to every chat:\n{own}"))
+}
+
+/// Who answers a chat without a folder: the model with the user's own instructions, or nothing but the model.
+pub fn talk(st: &Settings) -> Option<Agent> {
+    Some(Agent {
+        name: "The assistant",
+        prompt: own_instructions(st)?,
+        tools: vec![],
+        max_rounds: 0,
+        serial_tasks: false,
+        last_round: "",
+        kind: Kind::Talk,
+    })
+}
+
 /// The user's own instructions and the folder's AGENTS.md as prompt paragraphs, as the settings ask for them.
 fn instructions(f: &Folder, st: &Settings, agents_md: bool) -> Vec<String> {
-    let mut out = Vec::new();
-    if !st.system_prompt.trim().is_empty() {
-        out.push(format!("The user's own instructions, which apply to every chat:\n{}", st.system_prompt.trim()));
-    }
+    let mut out = Vec::from_iter(own_instructions(st));
     if agents_md && st.read_agents_md {
         if let Some(t) = agents_md_of(f) {
             out.push(format!("The folder's AGENTS.md, written for agents working in it:\n{t}"));

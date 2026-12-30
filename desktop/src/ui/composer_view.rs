@@ -71,6 +71,7 @@ fn mode_copy(mode: Mode) -> (&'static str, &'static str, &'static str) {
 /// The widest a word on a button under the text field gets, and the model's name.
 const WORD: f32 = 140.;
 const MODEL_NAME: f32 = 190.;
+const INTERNET: &str = "Internet";
 fn composer_trigger(symbol: &'static str, title: &str) -> Div {
     composer_button(symbol, title, if title.is_empty() { 0x6c6f76 } else { SOFT })
 }
@@ -150,7 +151,7 @@ impl Desktop {
                 )
             })
             .when(!salty, |d| {
-                let blocked = c.folder.is_null() || !pending.is_empty();
+                let blocked = c.folder.is_null() && !c.talk || !pending.is_empty();
                 let ready = !blocked
                     && c.reading_files == 0
                     && (!s.chat_model().is_empty() || s.model_coming())
@@ -175,7 +176,8 @@ impl Desktop {
                 // Send, or Stop and Send side by side while a reply runs and there is something to send
                 let submit = if ready && c.streaming { 72. } else { 32. };
                 let room = width.min(760.) - 2. * 28. - 26. - submit - 8. - ring - 44. - 20. - name.min(120.);
-                let words = [project, Some(title), level.as_deref()].into_iter().flatten();
+                let title = (!c.talk).then_some(title);
+                let words = [project, title, level.as_deref(), Some(INTERNET)].into_iter().flatten();
                 let brief =
                     model.is_some() && words.map(|w| 44. + text_width(cx, w, 13.).min(WORD)).sum::<f32>() > room;
                 let face = |symbol, word: &str| composer_button(symbol, if brief { "" } else { word }, SOFT);
@@ -185,11 +187,13 @@ impl Desktop {
                     .map(|d| if model.is_some() { d.flex_none() } else { d.flex_1().min_w_0().flex_wrap() })
                     .child(self.composer_menu("plus", composer_trigger("plus", ""), None, cx))
                     .when_some(project, |d, name| {
-                        let button = composer_trigger("folder", name)
-                            .when(brief, |d| d.max_w(px((room - 2. * 34. - 2.).clamp(80., 42. + WORD))));
+                        // beside the icons of the mode, the thinking and the internet, down to its own icon
+                        let left = room - 3. * 34. - 2.;
+                        let button = composer_button("folder", if brief && left < 80. { "" } else { name }, SOFT)
+                            .when(brief, |d| d.max_w(px(left.clamp(32., 42. + WORD))));
                         d.child(self.composer_menu("project-menu", button, tip(name), cx))
                     })
-                    .child(self.composer_menu("mode", face(mode, title), tip(title), cx))
+                    .when_some(title, |d, title| d.child(self.composer_menu("mode", face(mode, title), tip(title), cx)))
                     .map(|d| match thinking {
                         Thinking::Hidden => d,
                         Thinking::Switch { on } => d.child(self.thinking_toggle(on, brief, cx)),
@@ -197,7 +201,8 @@ impl Desktop {
                             let level = level.as_deref().unwrap_or_default();
                             d.child(self.composer_menu("think", face("bulb", level), tip(level), cx))
                         }
-                    });
+                    })
+                    .child(self.internet_toggle(brief, cx));
                 let right = row()
                     .gap(px(8.))
                     .when(model.is_some(), |d| d.flex_1().min_w_0().justify_end())
@@ -207,7 +212,7 @@ impl Desktop {
                         d.child(self.composer_menu("model", composer_trigger("", model), cut, cx).min_w_0())
                     })
                     .child(composer_submit(cx, false, ready, c.streaming));
-                d.when(c.folder.is_null() && !empty, |d| d.child(self.recent_folders(cx))).child(
+                d.child(
                     col()
                         .relative()
                         .rounded(px(14.))
@@ -251,14 +256,39 @@ impl Desktop {
     }
     /// Thinking on or off, for a model without levels. Both faces are as wide, so nothing beside it moves.
     fn thinking_toggle(&self, on: bool, brief: bool, cx: &Cx) -> Stateful<Div> {
-        let (symbol, ink, next, tip) = if on {
-            ("bulb", SOFT, "off", "Turn thinking off")
+        let (symbol, next, tip) =
+            if on { ("bulb", "off", "Turn thinking off") } else { ("bulb-off", "on", "Turn thinking on") };
+        self.composer_toggle("thinking-toggle", "Thinking", symbol, on, brief, tip, cx, move |s| {
+            s.choose_composer("think", next)
+        })
+    }
+    /// Whether the models may go to the internet, in every chat.
+    fn internet_toggle(&self, brief: bool, cx: &Cx) -> Stateful<Div> {
+        let on = !self.s.internet.blocked;
+        let (symbol, tip) = if on {
+            ("globe", "Models can use the internet through the commands they run. Click to block it")
         } else {
-            ("bulb-off", 0x84878e, "on", "Turn thinking on")
+            ("globe-off", "Internet is blocked for every model. Click to allow it")
         };
+        self.composer_toggle("internet-toggle", INTERNET, symbol, on, brief, tip, cx, State::toggle_internet)
+    }
+    /// A button that is on or off, and says which by its icon and ink.
+    #[allow(clippy::too_many_arguments)]
+    fn composer_toggle(
+        &self,
+        id: &'static str,
+        word: &'static str,
+        symbol: &'static str,
+        on: bool,
+        brief: bool,
+        tip: &'static str,
+        cx: &Cx,
+        press: impl Fn(&mut State) + 'static,
+    ) -> Stateful<Div> {
         let keyboard = self.sidebar_keys.keyboard;
-        let button = action(cx, "think", composer_button(symbol, if brief { "" } else { "Thinking" }, ink), move |s| {
-            s.choose_composer("think", next);
+        let face = composer_button(symbol, if brief { "" } else { word }, if on { SOFT } else { 0x84878e });
+        let button = action(cx, id, face, move |s| {
+            press(s);
             if keyboard {
                 // the button keeps the focus, to be pressed again
                 s.focus = None;
@@ -266,9 +296,9 @@ impl Desktop {
         });
         sidebar::tab_stop(button, keyboard)
             .role(accesskit::Role::Button)
-            .aria_label("Thinking")
+            .aria_label(word)
             .aria_toggled(on.into())
-            .debug_selector(|| "thinking-toggle".into())
+            .debug_selector(move || id.into())
             .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into())
     }
     /// `tip` says what the trigger has no room for.

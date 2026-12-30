@@ -196,14 +196,15 @@ impl Desktop {
                 })
             });
         if empty {
+            let unplaced = c.folder.is_null() && !c.talk;
             messages = messages
                 .when(salty, |d| d.justify_center().child(self.salty_greeting(cx)))
-                .when(!salty && c.folder.is_null(), |d| d.pt(px(height * 0.14 + 12.)))
-                .when(!salty && !c.folder.is_null(), |d| d.justify_center())
+                .when(!salty && unplaced, |d| d.pt(px(height * 0.14 + 12.)))
+                .when(!salty && !unplaced, |d| d.justify_center())
                 .when(!salty, |d| d.child(self.empty_chat(cx)));
         } else {
             let column = (width - 2. * inset).clamp(1., 704.);
-            messages = messages.pb(self.stage.below(window)).child(
+            messages = messages.pb(px(12.)).child(
                 col()
                     // The scroll range comes from the first layout pass. Wrap text at
                     // its final column width there, before measuring the stack height.
@@ -213,9 +214,6 @@ impl Desktop {
                     .child(self.transcript(salty, column, cx).gap(if salty { 16. } else { 15. })),
             );
         }
-        let jobs = !salty && !s.jobs_of(&c.id).is_empty();
-        let waits = jobs || !pending.is_empty() || !c.queue.items.is_empty();
-        let docked = waits || !salty && (c.folder.is_null() && !empty || s.asks());
         let composer = self.composer(salty, width, read.usage, &pending, cx);
         let body = col();
         #[cfg(debug_assertions)]
@@ -231,7 +229,7 @@ impl Desktop {
             .when(!salty, |d| d.h_full())
             .items_center()
             .child(messages)
-            .child(self.stage.field(salty, width, docked, composer))
+            .child(composer)
             .child(self.select_events(salty, cx))
             .when(!salty, |d| {
                 // GPUI finds nothing under the pointer after a key press until the mouse moves, and a file dragged in
@@ -295,12 +293,7 @@ impl Desktop {
 impl Desktop {
     fn salty_greeting(&self, cx: &Cx) -> Div {
         let s = &self.s;
-        let mut body = col()
-            .w_full()
-            .flex_none()
-            .measure("salty-greeting", cx)
-            .items_center()
-            .child(div().mb(px(6.75)).flex_none().child(self.stage.slot()));
+        let mut body = col().w_full().flex_none().measure("salty-greeting", cx).items_center();
         if s.model().is_empty() {
             if s.config["text"].is_string() && !s.configured() {
                 return body.child(label("Salty needs a model. The server needs a model before it can start. Add one on the Models page.", 14., SOFT).text_center().line_height(px(21.7)).mb(px(16.))).child(button(
@@ -364,7 +357,7 @@ impl Desktop {
 
 #[cfg(test)]
 mod greeting_tests {
-    use super::super::{Page, Panel, default_window_size, json, window_tests::window};
+    use super::super::{Page, Panel, app::default_window_size, json, window_tests::window};
     use gpui::{TestAppContext, px, size};
 
     #[gpui::test]

@@ -178,7 +178,7 @@ async fn attempt(
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
     );
     *ctx.request.lock().unwrap() = Some(rid.clone());
-    if let Some(a) = agent {
+    if let Some(a) = agent.filter(|a| !a.tools.is_empty()) {
         body["tools"] = json!(a.tools);
         body["tool_choice"] = json!("auto");
     }

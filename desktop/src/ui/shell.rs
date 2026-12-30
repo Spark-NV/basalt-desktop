@@ -214,25 +214,14 @@ impl Desktop {
             .child(heading.when(cfg!(windows), |d| d.h_full().occlude().window_control_area(WindowControlArea::Drag)))
             .child(
                 row().flex_none().gap(px(2.)).measure("chat-tools", cx).children(
-                    [
-                        (Panel::Files, "folder", "Files"),
-                        (Panel::Changes, "branch", "Changes"),
-                        (Panel::Salty, "hex", "Salty"),
-                    ]
-                    .into_iter()
-                    .filter(|(p, _, _)| *p == Panel::Salty || s.page == Chat)
-                    .map(|(p, i, t)| {
-                        let count = if p == Panel::Changes { basalt_desktop::changes::count(s.data("git")) } else { 0 };
-                        counted_panel_tool(
-                            cx,
-                            t,
-                            i,
-                            t,
-                            s.panel == p || p == Panel::Salty && s.buddy.opening,
-                            count,
-                            move |ui, _| ui.s.show_panel(p),
-                        )
-                    }),
+                    [(Panel::Files, "folder", "Files"), (Panel::Changes, "branch", "Changes")]
+                        .into_iter()
+                        .filter(|_| s.page == Chat && !s.chat.talk)
+                        .map(|(p, i, t)| {
+                            let count =
+                                if p == Panel::Changes { basalt_desktop::changes::count(s.data("git")) } else { 0 };
+                            counted_panel_tool(cx, t, i, t, s.panel == p, count, move |ui, _| ui.s.show_panel(p))
+                        }),
                 ),
             )
             .when(cfg!(windows) || linux_csd(window), |d| {
@@ -256,9 +245,6 @@ impl Desktop {
         if s.menu && !s.side_off {
             root = root.child(self.servers(window, cx));
         }
-        if s.modal.as_deref() == Some("salty-menu") {
-            root = root.children(self.buddy_menu(window, cx));
-        }
         if s.modal.as_deref() == Some("select-menu") {
             root = root.children(self.select_menu_view(cx));
         }
@@ -275,7 +261,7 @@ impl Desktop {
             if mode == "remove-project" {
                 return root.child(self.remove_project_dialog(cx));
             }
-            if matches!(mode, "server-folder" | "server-pack" | "folder" | "project" | "attach") {
+            if matches!(mode, "server-folder" | "server-pack" | "project" | "attach") {
                 return root.child(self.picker_view(mode, window, cx));
             }
             if mode == "file-zoom" {
@@ -340,7 +326,6 @@ pub(super) fn is_menu(mode: &str) -> bool {
             | "project-options"
             | "project-menu"
             | "engine-model-menu"
-            | "salty-menu"
             | "select-menu"
     )
 }

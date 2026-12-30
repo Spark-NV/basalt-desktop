@@ -23,7 +23,8 @@ pub fn warm_salty(s: &mut State, f: &Value) {
     s.salty = Default::default();
     s.greeting = Default::default();
     s.receive(json!({"event":"stream:message","data":{"type":"state","data":f["frame"]}}));
-    let request = s.outbox.last().expect("The model should prime Salty before opening");
+    s.greet_salty();
+    let request = s.outbox.last().expect("Salty should ask for suggestions");
     assert_eq!(request["args"][1], "/a/v1/salty/suggest");
     s.receive(json!({"id":request["id"],"reply":{"ok":true,"value":f["answers"]["/a/v1/salty/suggest"]}}));
 }

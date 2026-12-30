@@ -15,17 +15,7 @@ impl Desktop {
         if saving {
             return body.child(actions.child(dialog_disabled("Saving…")));
         }
-        let ask = control("hex", "Ask Salty").measure("config-ask", cx);
-        let mut actions = actions
-            .child(if s.model().is_empty() {
-                ask.id("config-ask")
-                    .opacity(0.34)
-                    .tooltip(|_, cx| cx.new(|_| Tip("Start a model to ask Salty".into())).into())
-                    .into_any_element()
-            } else {
-                action(cx, "config-ask", ask, State::ask_config).into_any_element()
-            })
-            .child(div().flex_1());
+        let mut actions = actions.child(div().flex_1());
         if review {
             actions = actions.child(action(
                 cx,
@@ -98,36 +88,6 @@ mod tests {
         let target = win.debug_bounds(name).unwrap_or_else(|| panic!("Missing {name}"));
         win.simulate_click(target.center(), Default::default());
         win.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn ask_salty_waits_for_a_model_without_moving_the_editor_or_diff(cx: &mut TestAppContext) {
-        let (view, win) = window(cx, Page::Engine);
-        win.simulate_resize(size(px(1000.), px(680.)));
-        win.update(|w, app| {
-            view.update(app, |ui, cx| {
-                ui.s.edit_config("{}".into());
-                ui.sync(w, cx);
-            })
-        });
-        win.run_until_parked();
-        for (mode, selector) in [("config", "config-editor"), ("config-review", "config-diff")] {
-            if mode == "config-review" {
-                click(win, "config-check");
-            }
-            let before = win.debug_bounds(selector).unwrap();
-            let footer = win.debug_bounds("config-footer").unwrap();
-            click(win, "config-ask");
-            assert_eq!(win.debug_bounds(selector), Some(before));
-            assert_eq!(win.debug_bounds("config-footer"), Some(footer));
-            win.update(|_, app| {
-                let s = &view.read(app).s;
-                assert_eq!(s.modal.as_deref(), Some(mode));
-                assert_eq!(s.field("config"), "{}");
-                assert!(s.error.is_empty(), "{mode}: {}", s.error);
-                assert!(!s.waits(true));
-            });
-        }
     }
 
     #[gpui::test]

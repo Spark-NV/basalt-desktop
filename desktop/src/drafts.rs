@@ -36,7 +36,7 @@ impl State {
         }
     }
     /// Keep what the open chat's composer holds; an empty one, as after sending, clears what was kept.
-    pub(crate) fn keep_draft(&mut self) {
+    pub fn keep_draft(&mut self) {
         let key = self.draft_key();
         let (message, attached) = (self.field("message"), &self.chat.files);
         let known = self.drafts.get(&key).map(|k| &k.now);

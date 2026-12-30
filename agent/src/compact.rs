@@ -297,7 +297,7 @@ async fn ask_chat(
     let model = &ctx.model;
     let mut body = json!({"model": model.name, "messages": sent, "max_tokens": tokens, "stream": false});
     crate::stream::think_fields(&mut body, model.think.as_ref());
-    if let Some(a) = agent {
+    if let Some(a) = agent.filter(|a| !a.tools.is_empty()) {
         body["tools"] = json!(a.tools);
         body["tool_choice"] = json!("auto");
     }

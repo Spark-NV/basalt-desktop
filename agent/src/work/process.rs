@@ -54,6 +54,8 @@ pub struct Process {
     /// When it started: with the pid it names this process, whatever takes the pid later.
     pub start: u64,
     pub output: Arc<Mutex<Output>>,
+    /// It has no network.
+    pub offline: bool,
     /// Told when there is new output.
     pub printed: Arc<Notify>,
     life: watch::Receiver<Life>,
@@ -128,8 +130,15 @@ mod login_path {
 }
 
 impl Process {
-    /// Start `command` in `dir`. `mark` is a value no other command has; the output goes to `output` as it comes.
-    pub async fn start(dir: &Path, command: &str, mark: &str, output: Output) -> Result<Process, String> {
+    /// Start `command` in `dir`. `mark` is a value no other command has; the output goes to `output` as it comes. It has no
+    /// network when `offline`.
+    pub async fn start(
+        dir: &Path,
+        command: &str,
+        mark: &str,
+        output: Output,
+        offline: bool,
+    ) -> Result<Process, String> {
         let failed = |e: std::io::Error| format!("{command}: {e}");
         let mut cmd = shell(command);
         #[cfg(target_os = "macos")]
@@ -145,6 +154,9 @@ impl Process {
             .stdout(writer.try_clone().map_err(failed)?)
             .stderr(writer)
             .kill_on_drop(true);
+        if offline {
+            super::offline::cut_off(&mut cmd)?;
+        }
         // the command goes with this call: the pipe ends only when every copy of its writing end is closed
         let (child, tree) = Tree::spawn(cmd, command, mark).map_err(failed)?;
         let pid = child.id().unwrap_or_default();
@@ -176,7 +188,7 @@ impl Process {
         let (tell, life) = watch::channel(Life::Runs);
         tokio::spawn(follow(child, tree.clone(), end, output.clone(), tell));
         let start = basalt_common::tree::started(pid).unwrap_or_default();
-        Ok(Process { pid, start, output, printed, life, tree })
+        Ok(Process { pid, start, output, offline, printed, life, tree })
     }
 
     pub fn life(&self) -> Life {

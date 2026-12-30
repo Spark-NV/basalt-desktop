@@ -1,12 +1,5 @@
 use super::*;
 
-fn ask(s: &mut State, reason: &str) {
-    let draft = s.field("settings-draft").to_owned();
-    s.fields.insert("config", draft.clone());
-    s.cache.insert("checked-text".into(), json!(draft));
-    s.cache.insert("check".into(), json!({"problems":[{"message":reason}]}));
-    s.ask_config();
-}
 fn config_bar(s: &State, cx: &Cx) -> Div {
     let draft = s.field("settings-draft");
     let dirty = draft != text(&s.config["text"]);
@@ -60,10 +53,6 @@ fn config_bar(s: &State, cx: &Cx) -> Div {
                 .or_else(|| check["error"].as_str().filter(|_| files).map(|e| (e, 0)));
             add(name, problem, pending);
         }
-    }
-    if !reason.is_empty() {
-        checks =
-            checks.child(action(cx, "settings-ask-error", label("Ask Salty", 13., SOFT), move |s| ask(s, &reason)));
     }
     let title = if s.data("config-busy") == true {
         "Saving"
@@ -220,28 +209,7 @@ impl Desktop {
                     .on_click(cx.listener(move |ui, _, _, cx| {
                         ui.copy_text(path.clone(), "Copied the path.", cx);
                     })),
-            )
-            .when(!viewing, |d| {
-                d.child(div().flex_1()).child(
-                    action(
-                        cx,
-                        "settings-salty",
-                        row()
-                            .gap(px(8.))
-                            .px(px(10.))
-                            .h(px(32.))
-                            .rounded(px(7.))
-                            .text_color(rgb(SOFT))
-                            .text_size(px(13.))
-                            .hover(|d| d.bg(rgb(HOVER)).text_color(rgb(FG)))
-                            .child(shell::icon("hex").size(px(17.)))
-                            .child("Ask Salty")
-                            .measure("settings-salty", cx),
-                        |s| ask(s, ""),
-                    )
-                    .tooltip(|_, cx| cx.new(|_| Tip("Ask Salty about this file".into())).into()),
-                )
-            });
+            );
         let mut content = col().flex_none().measure("settings-config", cx).child(file);
         if viewing {
             let save = s.data("saved");

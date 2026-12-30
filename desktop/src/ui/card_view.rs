@@ -36,13 +36,12 @@ fn copy_png(png: &Image) -> anyhow::Result<()> {
     })
 }
 
-/// The card is as wide as the window allows in whole screen pixels for each of Salty's, with room over and under it for the
-/// close button and the note.
-fn card_zoom(window: &Window) -> u32 {
+/// The card is as wide as the window allows, with room over and under it for the close button and the note.
+fn card_width(window: &Window) -> Pixels {
     let view = window.viewport_size();
     let wide = if view.width <= px(900.) { view.width - px(40.) } else { view.width * 0.65 };
     let high = (view.height - px(120.)) * (card::WIDTH as f32 / card::HEIGHT as f32);
-    card::zoom(f32::from(wide.min(high).min(px(900.))) * window.scale_factor())
+    wide.min(high).min(px(900.))
 }
 
 #[derive(Default)]
@@ -51,13 +50,7 @@ pub struct Card {
     copied: Option<Task<()>>,
     png: Option<Arc<Image>>,
     preview: Option<Arc<RenderImage>>,
-    /// Salty over the preview, and how many screen pixels his have in it.
-    motion: Option<card::Motion>,
-    zoom: u32,
-    moving: Option<Task<()>>,
     note: String,
-    pose: Option<usize>,
-    last: Option<usize>,
 }
 impl Desktop {
     pub fn sync_card(&mut self, cx: &mut Cx) {
@@ -66,10 +59,10 @@ impl Desktop {
                 cx.drop_image(preview, None);
             }
         } else if self.card.task.is_none() && self.card.png.is_none() && self.card.note.is_empty() {
-            self.draw_card(None, 0, cx);
+            self.draw_card(cx);
         }
     }
-    fn draw_card(&mut self, pose: Option<usize>, zoom: u32, cx: &mut Cx) {
+    fn draw_card(&mut self, cx: &mut Cx) {
         self.card.note.clear();
         self.card.copied = None;
         let result = self.s.bench.result.clone();
@@ -79,38 +72,23 @@ impl Desktop {
         #[cfg(debug_assertions)]
         let seed = if cx.try_global::<LayoutObserver>().is_some() { 0x60000000 } else { seed };
         self.card.task = Some(cx.spawn(async move |this, cx| {
-            // Publish the texture and export bytes together, even on a style switch.
+            // Publish the texture and export bytes together.
             let decoded = cx
                 .background_executor()
                 .spawn(async move {
-                    let bytes = card::render(&result, pose, seed).map_err(|e| e.to_string())?;
+                    let bytes = card::render(&result, seed).map_err(|e| e.to_string())?;
                     let png = Arc::new(Image::from_bytes(ImageFormat::Png, bytes));
-                    let preview = match pose {
-                        Some(pose) => {
-                            let mut screen = card::screen(&result, pose, zoom).map_err(|e| e.to_string())?;
-                            screen.pixels_mut().for_each(|p| p.0.swap(0, 2));
-                            Arc::new(RenderImage::new([::image::Frame::new(screen)]))
-                        }
-                        None => png.to_image_data(renderer).map_err(|e| e.to_string())?,
-                    };
+                    let preview = png.to_image_data(renderer).map_err(|e| e.to_string())?;
                     Ok::<_, String>((png, preview))
                 })
                 .await;
             let _ = this.update(cx, |ui, cx| {
                 ui.card.task = None;
-                ui.card.zoom = zoom;
                 match decoded {
                     Ok((png, preview)) => {
                         ui.card.png = Some(png);
                         if let Some(old) = ui.card.preview.replace(preview) {
                             cx.drop_image(old, None);
-                        }
-                        if pose.is_none() || ui.card.pose != pose {
-                            ui.move_salty(pose, cx);
-                        }
-                        ui.card.pose = pose;
-                        if pose.is_some() {
-                            ui.card.last = pose;
                         }
                     }
                     Err(e) => ui.card.note = format!("Could not draw the card. {e}"),
@@ -120,32 +98,11 @@ impl Desktop {
         }));
         cx.notify()
     }
-    /// Salty moves on screen while the window is in front; the shared image has his still frame.
-    fn move_salty(&mut self, pose: Option<usize>, cx: &mut Cx) {
-        self.card.motion = pose.map(card::Motion::new);
-        self.card.moving = self.card.motion.filter(|_| !steps::reduce_motion()).map(|motion| {
-            cx.spawn(async move |this, cx| {
-                loop {
-                    cx.background_executor().timer(motion.delay()).await;
-                    let step = this.update(cx, |ui, cx| {
-                        if let Some(motion) = ui.card.motion.as_mut().filter(|_| cx.active_window().is_some()) {
-                            motion.step();
-                            cx.notify();
-                        }
-                    });
-                    if step.is_err() {
-                        return;
-                    }
-                }
-            })
-        });
-    }
     fn save_card(&self, image: Arc<Image>, cx: &mut Cx) {
         let model = text(&self.s.bench.result["model"]).to_ascii_lowercase();
         let slug =
             model.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("-");
-        let style = if self.card.pose.is_some() { "-salty" } else { "" };
-        let name = format!("basalt-{}{style}.png", if slug.is_empty() { "card" } else { &slug });
+        let name = format!("basalt-{}.png", if slug.is_empty() { "card" } else { &slug });
         let dir = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
         let path = cx.prompt_for_new_path(&dir, Some(&name));
         cx.spawn(async move |this, cx| {
@@ -230,13 +187,6 @@ impl Desktop {
                 ui.s.prepare_benchmark();
                 ui.sync(w, cx);
             })))
-            .child(button("card-style", "card-swap", "Switch style").on_click(cx.listener(|ui, _, w, cx| {
-                if ui.card.task.is_some() {
-                    return;
-                }
-                let next = ui.card.pose.is_none().then(|| card::next_pose(ui.card.last));
-                ui.draw_card(next, card_zoom(w), cx);
-            })))
             .child(button("copy-card", symbol, label).on_click(cx.listener(|ui, _, _, cx| ui.copy_card(cx))))
             .child(button("save-card", "card-down", "Save").on_click(cx.listener(|ui, _, _, cx| {
                 if let Some(png) = ui.card.png.clone() {
@@ -245,42 +195,9 @@ impl Desktop {
             })))
     }
 
-    /// The preview in the screen's own pixels, and Salty on it in whole ones.
-    fn card_face(&self, preview: Arc<RenderImage>, motion: card::Motion, cx: &Cx) -> Canvas<()> {
-        let (view, drawn, busy) = (cx.entity().downgrade(), self.card.zoom, self.card.task.is_some());
-        canvas(
-            |_, _, _| {},
-            move |bounds, _, window, cx| {
-                let (scale, zoom) = (window.scale_factor(), card_zoom(window));
-                let whole = |v: Pixels| (f32::from(v) * scale).round();
-                let (left, top) = (whole(bounds.origin.x), whole(bounds.origin.y));
-                let place = |x: u32, y: u32, w: u32, h: u32| {
-                    let at = point(px((left + x as f32) / scale), px((top + y as f32) / scale));
-                    Bounds::new(at, size(px(w as f32 / scale), px(h as f32 / scale)))
-                };
-                let (w, h) = card::screen_size(zoom);
-                let face = place(0, 0, w, h);
-                let _ = window.paint_image(face, face, Corners::default(), preview, 0, false);
-                for (x, y, w, color) in motion.runs() {
-                    window.paint_quad(fill(place(x * zoom, y * zoom, w * zoom, zoom), rgba(color)));
-                }
-                // The window has another size or is on another screen: the preview is drawn anew.
-                if zoom != drawn && !busy {
-                    cx.defer(move |cx| {
-                        let _ = view.update(cx, |ui, cx| {
-                            if ui.card.task.is_none() && ui.card.pose.is_some() {
-                                ui.draw_card(ui.card.pose, zoom, cx);
-                            }
-                        });
-                    });
-                }
-            },
-        )
-    }
-
     pub(super) fn card_dialog(&self, window: &Window, cx: &Cx) -> Div {
-        let (width, height) = card::screen_size(card_zoom(window));
-        let (width, height) = (px(width as f32 / window.scale_factor()), px(height as f32 / window.scale_factor()));
+        let width = card_width(window);
+        let height = width * (card::HEIGHT as f32 / card::WIDTH as f32);
         let compact = width <= px(640.);
         let close = row()
             .size(px(32.))
@@ -300,10 +217,7 @@ impl Desktop {
             })
             .when_some(self.card.preview.clone(), |d, preview| {
                 let face = div().absolute().inset_0().measure("bench-png", cx);
-                d.child(match self.card.motion {
-                    Some(motion) => face.child(self.card_face(preview, motion, cx).size_full()),
-                    None => face.child(img(preview).size_full().object_fit(ObjectFit::Fill)),
-                })
+                d.child(face.child(img(preview).size_full().object_fit(ObjectFit::Fill)))
             })
             .child(div().absolute().inset(-px(1.)).border_1().border_color(rgba(0xffffff12)))
             .child(self.card_actions(compact, cx));
@@ -358,31 +272,9 @@ mod tests {
             assert_eq!(::image::load_from_memory(png.bytes()).unwrap().to_rgba8().dimensions(), (1200, 630));
             png
         };
-        let standard = cx.update(|_, app| preview(app));
-        let style = cx.debug_bounds("card-style").unwrap().center();
-        cx.simulate_click(style, Default::default());
-        cx.run_until_parked();
-        let image = cx.update(|_, app| {
-            assert!(view.read(app).card.pose.is_some());
-            preview(app)
-        });
-        // Salty moves on the screen, over a preview in the screen's own pixels. The image to share stays as it is.
-        let motion = cx.update(|_, app| view.read(app).card.motion.unwrap());
-        cx.update(|w, app| {
-            w.activate_window();
-            let card = &view.read(app).card;
-            let size = card.preview.as_ref().unwrap().size(0);
-            assert_eq!((size.width.0 as u32, size.height.0 as u32), basalt_desktop::card::screen_size(card.zoom));
-        });
-        cx.background_executor.advance_clock(motion.delay());
-        cx.run_until_parked();
-        cx.update(|_, app| {
-            assert_ne!(view.read(app).card.motion, Some(motion));
-            assert_eq!(preview(app).bytes(), image.bytes());
-        });
-        let (close, face) = (cx.debug_bounds("close-card").unwrap(), cx.debug_bounds("card-style").unwrap());
+        let image = cx.update(|_, app| preview(app));
+        let (close, face) = (cx.debug_bounds("close-card").unwrap(), cx.debug_bounds("copy-card").unwrap());
         assert!(close.bottom() < face.top());
-        assert_ne!(standard.bytes(), image.bytes());
         let copy = cx.debug_bounds("copy-card").unwrap().center();
         cx.simulate_click(copy, Default::default());
         cx.update(|_, app| {
@@ -408,12 +300,6 @@ mod tests {
         }
         assert_eq!(std::fs::read(&path).unwrap(), image.bytes());
         std::fs::remove_file(path).unwrap();
-        cx.simulate_click(style, Default::default());
-        cx.run_until_parked();
-        cx.update(|_, app| {
-            assert!(view.read(app).card.pose.is_none());
-            assert_ne!(image.bytes(), preview(app).bytes());
-        });
         for action in ["escape", "close-card", "outside", "again-card"] {
             cx.update(|w, app| {
                 view.update(app, |ui, cx| {

@@ -75,7 +75,6 @@ pub struct State {
     pub page: Page,
     pub panel: Panel,
     pub parked: Panel,
-    pub buddy: crate::buddy::Setup,
     pub side_off: bool,
     pub menu: bool,
     selecting: bool,
@@ -121,6 +120,7 @@ pub struct State {
     pub setup: Setup,
     pub bench: crate::benchmark::Benchmark,
     pub composer: crate::composer::Composer,
+    pub internet: crate::internet::Internet,
     pub mention: crate::message_box::Mention,
     /// Which question the message box shows again, counted from the newest.
     pub recalled: Option<usize>,
@@ -194,6 +194,9 @@ impl State {
         }
         if matches!(text(&self.frame["live"]["state"]), "starting" | "loading") {
             return "";
+        }
+        if let Some(m) = self.paused_model() {
+            return text(&m["id"]);
         }
         text(&self.frame["engine"]["model"])
     }
@@ -351,11 +354,11 @@ impl State {
         }
         if matches!(text(&v["type"]), "state" | "server") {
             self.sync_engine_models();
-            self.prefetch_salty();
         }
     }
     pub fn begin(&mut self) {
         self.call("agent:subscribe", json!([]), |_, _| {});
+        self.load_internet();
         self.call("pair:gpu", json!([]), |s, v| {
             s.gpu_here = v == true;
             s.call("machines:list", json!([]), |s, v| {
@@ -651,7 +654,6 @@ impl State {
         }
         self.page = page;
         self.server_tab = ServerTab::for_page(page).first().copied().unwrap_or_default();
-        self.prefetch_salty();
         match page {
             Page::Models => self.enter_models(),
             Page::Engine => self.refresh_engine(),

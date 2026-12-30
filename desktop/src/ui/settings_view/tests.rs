@@ -9,7 +9,7 @@ fn long_paths_keep_the_name_and_the_root() {
     assert_eq!(cut("/a/🍎/世界/model", 11), "/a/🍎...odel");
 }
 #[gpui::test]
-fn config_header_keeps_ask_salty_at_the_right_edge(cx: &mut TestAppContext) {
+fn config_header_keeps_the_copy_button_beside_the_path(cx: &mut TestAppContext) {
     for (width, path) in [(1280., "/etc".to_owned()), (960., "/long/path".repeat(12))] {
         let (view, win) = window(cx, Page::Engine);
         win.simulate_resize(size(px(width), px(680.)));
@@ -26,17 +26,9 @@ fn config_header_keeps_ask_salty_at_the_right_edge(cx: &mut TestAppContext) {
         win.run_until_parked();
         let path = win.debug_bounds("settings-file-path").unwrap();
         let copy = win.debug_bounds("settings-copy").unwrap();
-        let ask = win.debug_bounds("settings-salty").unwrap();
         assert_eq!(copy.left() - path.right(), px(10.));
-        assert!(copy.right() < ask.left());
-        assert_eq!(ask.right(), win.debug_bounds("settings-code").unwrap().right());
-        win.simulate_click(ask.center(), Default::default());
-        win.run_until_parked();
-        win.update(|_, app| {
-            let s = &view.read(app).s;
-            assert_eq!(s.panel, super::Panel::Salty);
-            assert_eq!(s.sending[&(true, s.salty.generation)][0]["files"][0]["name"], "basalt_config.json");
-        });
+        assert!(copy.right() <= win.debug_bounds("settings-code").unwrap().right());
+        assert!(win.debug_bounds("settings-salty").is_none());
     }
 }
 #[gpui::test]

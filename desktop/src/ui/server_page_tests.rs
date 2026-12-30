@@ -191,8 +191,12 @@ fn log_footer_stays_at_the_bottom_when_salty_toggles(cx: &mut TestAppContext) {
         win.run_until_parked();
         let initial = win.debug_bounds("log-footer").unwrap();
         for open in [true, false] {
-            let salty = win.debug_bounds("Salty").unwrap();
-            win.simulate_click(salty.center(), Default::default());
+            win.update(|w, app| {
+                view.update(app, |ui, cx| {
+                    ui.s.show_panel(super::Panel::Salty);
+                    ui.sync(w, cx)
+                })
+            });
             win.run_until_parked();
             let footer = win.debug_bounds("log-footer").unwrap();
             let log = win.debug_bounds("engine-log").unwrap();

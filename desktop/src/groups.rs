@@ -1,4 +1,4 @@
-//! The sidebar's projects: the Agent's folders in its order, each with its chats, newest first. The Agent says which
+//! The sidebar's lists: the chats that are only talk with the model, then the projects under Code: the Agent's folders in its order, each with its chats, newest first. The Agent says which
 //! folder a chat belongs to, so nothing here compares paths of its own. Worked out when a list arrives, not per frame.
 use crate::state::*;
 use serde_json::{Value as V, json};
@@ -31,7 +31,7 @@ impl Live {
 
 #[derive(Default)]
 pub struct Group {
-    /// The Agent's folder; null for the chats saved without one.
+    /// The Agent's folder; null for the chats without one, which Chat lists.
     pub folder: V,
     /// What tells it from another project of the same name: the folder it is in.
     pub parent: String,
@@ -54,10 +54,25 @@ pub struct Groups {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Row {
-    Project { group: usize, open: bool },
-    Chat { at: usize, last: bool },
-    More { group: usize, count: usize },
-    Less { group: usize },
+    /// The heading over the chats without a folder.
+    Talk,
+    /// The heading over the projects.
+    Code,
+    Project {
+        group: usize,
+        open: bool,
+    },
+    Chat {
+        at: usize,
+        last: bool,
+    },
+    More {
+        group: usize,
+        count: usize,
+    },
+    Less {
+        group: usize,
+    },
 }
 
 fn key(folder: &V) -> &str {
@@ -130,11 +145,16 @@ impl State {
         }
         self.place_draft();
     }
-    /// A chat that has not begun is in a project of the list.
+    /// A chat that has not begun is in Chat, or in a project of the list.
     fn place_draft(&mut self) {
         let c = &self.chat;
         let begun = !c.id.is_empty() || !c.turns.is_empty() || c.streaming || self.waits(false);
-        if begun || self.chats.is_null() || self.folders.is_null() || self.folder(&c.folder["id"]).is_some() {
+        if begun || c.talk || self.chats.is_null() || self.folders.is_null() || self.folder(&c.folder["id"]).is_some() {
+            return;
+        }
+        // the app opens where the newest chat is
+        if c.folder.is_null() && list(&self.chats).first().is_some_and(|c| c["folder"].is_null()) {
+            self.chat.talk = true;
             return;
         }
         let folder = self.default_folder();
@@ -161,24 +181,35 @@ impl State {
         }
     }
     /// An empty chat in `folder`. The chat that was open goes on in the Agent.
-    fn begin_chat(&mut self, folder: V) {
+    fn begin_chat(&mut self, folder: V, talk: bool) {
         self.opening = None;
         self.leave();
         self.clear_chat();
         self.show_draft(&V::Null);
+        self.chat.talk = talk;
+        self.leave_project_panel();
         self.set_draft_folder(folder);
-        if self.page == Page::Chat && !self.chat.folder.is_null() {
+        if self.page == Page::Chat && (talk || !self.chat.folder.is_null()) {
             self.focus = Some("message");
         }
     }
+    /// A new chat beside the open one: in Chat, or in its project.
     pub(crate) fn new_chat(&mut self) {
+        if self.chat.talk {
+            return self.begin_chat(V::Null, true);
+        }
         let folder = self.default_folder();
-        self.begin_chat(folder);
+        self.begin_chat(folder, false);
+    }
+    /// A new chat in Chat: only talk, with no folder.
+    pub fn new_talk(&mut self) {
+        self.go(Page::Chat);
+        self.begin_chat(V::Null, true);
     }
     pub fn new_chat_in(&mut self, id: &str) {
         let Some(folder) = self.folder(&json!(id)).map(kept) else { return };
         self.go(Page::Chat);
-        self.begin_chat(folder);
+        self.begin_chat(folder, false);
     }
     /// Choose the project of the chat that is about to begin; what is typed stays.
     pub fn choose_project(&mut self, id: &str) {
@@ -188,6 +219,7 @@ impl State {
             return;
         }
         if let Some(folder) = self.folder(&json!(id)).map(kept) {
+            self.chat.talk = false;
             self.set_draft_folder(folder);
         }
     }
@@ -210,6 +242,10 @@ impl State {
         });
     }
 
+    /// Whether a chat of the list is in Chat.
+    pub(crate) fn is_talk(&self, id: &str) -> bool {
+        list(&self.chats).iter().any(|c| c["id"] == id && c["folder"].is_null())
+    }
     pub fn groups(&self) -> &[Group] {
         &self.groups.list
     }
@@ -243,38 +279,44 @@ impl State {
         }
         marks
     }
-    /// The sidebar's rows: an open project shows its newest chats, and whichever is open or running.
+    /// The sidebar's rows: Chat, then every project. An open one shows its newest chats, and whichever is open or
+    /// running.
     pub fn sidebar_rows(&self) -> Vec<Row> {
-        let mut rows = vec![];
-        for (group, g) in self.groups.list.iter().enumerate() {
+        let (talk, code): (Vec<_>, Vec<_>) = self.groups.list.iter().enumerate().partition(|(_, g)| g.folder.is_null());
+        let mut rows = vec![Row::Talk];
+        talk.into_iter().for_each(|(group, g)| self.chat_rows(group, g, &mut rows));
+        rows.push(Row::Code);
+        for (group, g) in code {
             let open = !g.chats.is_empty() && !self.groups.folded.contains(key(&g.folder));
             rows.push(Row::Project { group, open });
-            if !open {
-                continue;
-            }
-            let start = rows.len();
-            let long = g.chats.len() > SHOWN + 1;
-            let whole = !long || self.groups.whole.contains(key(&g.folder));
-            rows.extend(
-                g.chats
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, at)| {
-                        let id = text(&self.chats[**at]["id"]);
-                        whole || *i < SHOWN || id == self.chat.id || self.chat_mark(id).is_some()
-                    })
-                    .map(|(_, at)| Row::Chat { at: *at, last: false }),
-            );
-            let count = g.chats.len() - (rows.len() - start);
-            if count > 0 {
-                rows.push(Row::More { group, count });
-            } else if long && whole {
-                rows.push(Row::Less { group });
-            } else if let Some(Row::Chat { last, .. }) = rows.last_mut() {
-                *last = true;
+            if open {
+                self.chat_rows(group, g, &mut rows);
             }
         }
         rows
+    }
+    fn chat_rows(&self, group: usize, g: &Group, rows: &mut Vec<Row>) {
+        let start = rows.len();
+        let long = g.chats.len() > SHOWN + 1;
+        let whole = !long || self.groups.whole.contains(key(&g.folder));
+        rows.extend(
+            g.chats
+                .iter()
+                .enumerate()
+                .filter(|(i, at)| {
+                    let id = text(&self.chats[**at]["id"]);
+                    whole || *i < SHOWN || id == self.chat.id || self.chat_mark(id).is_some()
+                })
+                .map(|(_, at)| Row::Chat { at: *at, last: false }),
+        );
+        let count = g.chats.len() - (rows.len() - start);
+        if count > 0 {
+            rows.push(Row::More { group, count });
+        } else if long && whole {
+            rows.push(Row::Less { group });
+        } else if let Some(Row::Chat { last, .. }) = rows.last_mut() {
+            *last = true;
+        }
     }
     pub fn toggle_whole(&mut self, group: usize) {
         let Some(path) = self.groups.list.get(group).map(|g| key(&g.folder).to_owned()) else { return };
@@ -407,18 +449,27 @@ mod tests {
         s.agent_event(&json!({"type":"status","chat":id,"seq":seq,"streaming":streaming,"waiting":waiting}));
         s.outbox.clear();
     }
-    /// The rows in words.
-    fn rows(s: &State) -> Vec<String> {
-        let name = |g: usize| s.groups()[g].folder["name"].as_str().unwrap_or("none").to_owned();
-        s.sidebar_rows()
+    /// The rows of Chat and those of Code, in words.
+    fn lists(s: &State) -> (Vec<String>, Vec<String>) {
+        let name = |g: usize| text(&s.groups()[g].folder["name"]).to_owned();
+        let mut rows = s
+            .sidebar_rows()
             .into_iter()
             .map(|row| match row {
+                Row::Talk => "Chat".into(),
+                Row::Code => "Code".into(),
                 Row::Project { group, open } => format!("{}{}", name(group), if open { ":" } else { "" }),
                 Row::Chat { at, .. } => text(&s.chats[at]["id"]).to_owned(),
                 Row::More { count, .. } => format!("{count} more"),
                 Row::Less { .. } => "less".into(),
             })
-            .collect()
+            .collect::<Vec<_>>();
+        let code = rows.split_off(rows.iter().position(|r| r == "Code").unwrap());
+        assert_eq!(rows[0], "Chat");
+        (rows[1..].to_vec(), code[1..].to_vec())
+    }
+    fn rows(s: &State) -> Vec<String> {
+        lists(s).1
     }
 
     #[test]
@@ -438,18 +489,22 @@ mod tests {
         assert_eq!(rows(&s), ["a:", "0", "1", "2", "3", "4", "5", "b", "c"]);
     }
     #[test]
-    fn chats_without_a_folder_are_kept_together_at_the_end() {
+    fn chats_without_a_folder_are_in_chat() {
         let mut s = listed();
         let mut chats = list(&s.chats).to_vec();
         chats.push(chat("old", &V::Null));
         s.set_chats(V::Array(chats));
-        assert_eq!(rows(&s)[8..], ["solo", "c", "none:", "old"]);
-        s.toggle_fold(3);
-        assert_eq!(rows(&s)[10..], ["none"]);
+        let (talk, code) = lists(&s);
+        assert_eq!((talk, &code[8..]), (vec!["old".to_owned()], &["solo".to_owned(), "c".to_owned()][..]));
+        // a long list is cut like a project's
+        s.set_chats((0..9).map(|n| chat(&n.to_string(), &V::Null)).collect());
+        assert_eq!(lists(&s).0, ["0", "1", "2", "3", "4", "4 more"]);
+        s.toggle_whole(3);
+        assert_eq!(lists(&s).0[8..], ["8", "less"]);
         // the chats are never shown as such only because the folders are still on their way
         let mut s = State::default();
         s.set_chats(json!([chat("0", &folder("a"))]));
-        assert!(rows(&s).is_empty());
+        assert_eq!(lists(&s), (vec![], vec![]));
         s.set_folders(json!([folder("a")]));
         assert_eq!(rows(&s), ["a:", "0"]);
     }
@@ -533,6 +588,32 @@ mod tests {
         assert_eq!(s.chat.folder["id"], "f-b");
         s.set_folders(json!([]));
         assert!(s.chat.folder.is_null());
+    }
+    #[test]
+    fn a_new_chat_in_chat_has_no_folder_and_stays_there() {
+        let mut s = listed();
+        s.panel = crate::state::Panel::Files;
+        s.new_talk();
+        assert!(s.chat.talk && s.chat.folder.is_null() && s.panel == crate::state::Panel::Closed);
+        // neither the lists read again nor another new chat put it in a project
+        s.set_chats(s.chats.clone());
+        s.open_chat(String::new());
+        assert!(s.chat.talk && s.chat.folder.is_null());
+        s.next_mode();
+        assert_eq!(s.chat.mode, Default::default());
+        // a project's own new chat leaves it
+        s.new_chat_in("f-c");
+        assert!(!s.chat.talk && s.chat.folder["id"] == "f-c");
+        // the chat that opens says which it is
+        s.outbox.clear();
+        s.open_chat("old".into());
+        reply(&mut s, json!({"id":"old","folder":null,"turns":[]}));
+        assert!(s.chat.talk);
+        // at the start: where the newest chat is
+        let mut s = State::default();
+        s.set_folders(json!([folder("a")]));
+        s.set_chats(json!([chat("talk", &V::Null), chat("0", &folder("a"))]));
+        assert!(s.chat.talk && s.chat.folder.is_null());
     }
     #[test]
     fn a_folder_added_from_the_sidebar_leaves_the_open_chat_where_it_is() {

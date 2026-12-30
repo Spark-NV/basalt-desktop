@@ -119,6 +119,9 @@ impl State {
         }
     }
     pub fn next_mode(&mut self) {
+        if self.chat.talk {
+            return;
+        }
         self.set_mode(self.chat.mode.next());
     }
     pub fn go_ahead(&mut self) {
@@ -206,7 +209,7 @@ impl State {
         c.asking.sent = true;
         let (chat, id, mode) = (c.id.clone(), c.asking.id.clone(), c.mode);
         let mut body = json!({"answer":{"id":id,"picked":picked}});
-        self.ask_of(false, model, &mut body);
+        self.ask_of(false, false, model, &mut body);
         self.request("agent:request", json!(["POST", format!("/a/v1/chats/{chat}/send"), body, true]), move |s, r| {
             let Err(e) = r else {
                 if s.chat.id == chat {

@@ -12,6 +12,8 @@ pub struct Conversation {
     pub picked: String,
     pub title: String,
     pub folder: V,
+    /// It is in Chat: talk with the model, with no folder and no tools.
+    pub talk: bool,
     pub turns: Vec<V>,
     /// The files the reply that runs is writing.
     pub writing: Writing,
@@ -120,36 +122,6 @@ impl State {
         self.get("/a/v1/chats", |s, v| s.set_chats(v["chats"].clone()));
         self.load_folders();
     }
-    /// Give the open chat, which has none, the folder at `path`.
-    pub fn move_to_folder(&mut self, path: String) {
-        let generation = self.chat.generation;
-        self.post("/a/v1/folders", json!({"path":path}), move |s, v| {
-            if s.chat.generation != generation {
-                return;
-            }
-            let apply = move |s: &mut State, _: V| {
-                if s.chat.generation != generation {
-                    return;
-                }
-                if s.chat.folder["id"] != v["id"] {
-                    s.reset_project();
-                }
-                s.chat.folder = v;
-                s.focus = Some("message");
-                s.load_chats();
-                s.refresh_panel();
-            };
-            if !s.chat.id.is_empty() {
-                s.call(
-                    "agent:request",
-                    json!(["PATCH",format!("/a/v1/chats/{}",encode(&s.chat.id)),{"folder":{"path":path}}]),
-                    apply,
-                );
-            } else {
-                apply(s, V::Null);
-            }
-        });
-    }
     pub(crate) fn clear_chat(&mut self) {
         let (generation, mode) = (self.chat.generation + 1, self.usual_mode());
         self.chat = Conversation { generation, mode, ..Default::default() };
@@ -219,6 +191,8 @@ impl State {
             s.chat.id = id.clone();
             s.chat.title = text(&v["title"]).into();
             s.chat.folder = v["folder"].clone();
+            s.chat.talk = s.chat.folder.is_null();
+            s.leave_project_panel();
             s.chat.turns = list(&v["turns"]).to_vec();
             s.chat.writing = Writing::from(&v["writing"]);
             s.chat.replying = v["streaming"] == true;

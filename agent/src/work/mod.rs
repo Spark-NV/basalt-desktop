@@ -5,6 +5,7 @@ pub mod fs;
 pub mod git;
 pub mod image;
 pub mod named;
+pub mod offline;
 pub mod output;
 pub mod process;
 

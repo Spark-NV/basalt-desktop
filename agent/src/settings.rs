@@ -39,6 +39,8 @@ pub struct Settings {
     pub system_prompt: String,
     /// Load the chat folder's AGENTS.md into the context.
     pub read_agents_md: bool,
+    /// Commands the assistant and its subagents run get no network.
+    pub block_internet: bool,
 }
 
 impl Default for Settings {
@@ -54,6 +56,7 @@ impl Default for Settings {
             subagent_rounds: 0,
             system_prompt: String::new(),
             read_agents_md: true,
+            block_internet: false,
         }
     }
 }

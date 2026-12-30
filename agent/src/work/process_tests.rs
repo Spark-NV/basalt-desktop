@@ -15,9 +15,13 @@ fn mark() -> String {
 }
 
 async fn start(command: &str) -> Ran {
+    run(command, false).await
+}
+
+async fn run(command: &str, offline: bool) -> Ran {
     let dir = tempfile::tempdir().unwrap();
     let output = Output::new(16 << 10, Box::new(|| None));
-    let p = Process::start(dir.path(), command, &mark(), output).await.unwrap();
+    let p = Process::start(dir.path(), command, &mark(), output, offline).await.unwrap();
     Ran { p, _dir: dir }
 }
 
@@ -343,4 +347,34 @@ mod unix {
             std::os::unix::process::CommandExt::process_group(self, 0)
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_offline_command_reaches_this_computer_outside_by_no_way_and_the_other_offline_ones_by_loopback() {
+    let outside = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = outside.local_addr().unwrap().port();
+    let connect = |port: u16| format!("bash -c 'exec 3<>/dev/tcp/127.0.0.1/{port}' && echo reached");
+    assert!(run(&connect(port), false).await.says("reached").await.contains("reached"));
+    let r = run(&connect(port), true).await;
+    assert_ne!(r.over().await, Some(0));
+    assert!(!r.text().contains("reached"), "{}", r.text());
+
+    // no card but its own loopback, the user it always was, and none of the sockets that lead out
+    let r = run("ls /sys/class/net /proc/self/ns >/dev/null; cat /proc/net/dev | tail -n +3 | wc -l; id -u; ls -A /run/user | wc -l", true).await;
+    assert_eq!(r.over().await, Some(0));
+    // SAFETY: getuid(2) touches no memory.
+    let uid = unsafe { libc::getuid() };
+    assert_eq!(r.text().split_whitespace().collect::<Vec<_>>(), ["1", &uid.to_string(), "0"]);
+
+    let serve = "exec python3 -u -c 'import socket; s = socket.create_server((\"127.0.0.1\", 0)); print(\"port\", s.getsockname()[1]); s.accept()'";
+    let server = run(serve, true).await;
+    let said = server.says("\n").await;
+    let port = said.trim().rsplit(' ').next().unwrap().parse().unwrap();
+    assert!(
+        run(&connect(port), true).await.says("reached").await.contains("reached"),
+        "one offline command serves another"
+    );
+    server.p.stop().await;
+    assert!(matches!(server.p.life(), Life::Over(_)), "it ends as any other");
 }

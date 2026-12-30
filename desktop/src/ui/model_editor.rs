@@ -193,6 +193,8 @@ fn restart_with(s: &State, alias: &str, file: &str) -> String {
 fn status(s: &State) -> String {
     if !s.editor.running {
         "Stopped".into()
+    } else if s.paused_model().is_some() {
+        format!("{} is paused", short_name(s, s.model(), ""))
     } else if s.edits_loaded_model() {
         "Running".into()
     } else if s.nothing_loaded() {
@@ -227,7 +229,11 @@ impl Desktop {
                 row()
                     .pt(px(2.))
                     .gap(px(7.))
-                    .child(steps::status_hexagon(if e.running && !s.nothing_loaded() { GREEN } else { 0x6c6f76 }))
+                    .child(steps::status_hexagon(if e.running && !s.nothing_loaded() && s.paused_model().is_none() {
+                        GREEN
+                    } else {
+                        0x6c6f76
+                    }))
                     .child(word(status(s), 13., SOFT)),
             );
         let ctx = row()

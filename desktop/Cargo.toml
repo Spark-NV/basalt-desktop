@@ -75,4 +75,6 @@ arboard = { version = "3", default-features = false, features = ["image-data", "
 # The Secret Service client and executor GPUI already builds on Linux (D-Bus in Rust, no libsecret or libdbus).
 oo7 = { version = "0.5", default-features = false, features = ["async-std", "native_crypto"] }
 async-io = "2"
+# The tray icon, over the D-Bus client GPUI already builds.
+ksni = { version = "0.4", default-features = false, features = ["zruntime"] }
 libc = "0.2.191"

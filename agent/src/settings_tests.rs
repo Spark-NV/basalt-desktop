@@ -262,3 +262,31 @@ async fn the_settings_and_allowed_commands_are_served_to_the_app() {
     assert!(del.send().await.unwrap().status().is_success());
     assert!(app.work.folder(&f.id).unwrap().allow.is_empty());
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_blocked_internet_holds_from_the_next_command_on_and_the_model_is_told() {
+    let call = call_reply(&[("r1", "run", r#"{"command":"ls /sys/class/net; exit 3"}"#)]);
+    let look = call_reply(&[("r2", "run", r#"{"command":"cat /proc/net/route"}"#)]);
+    let (r, agent) = with(vec![&call, &look, &text_reply("ok")], Settings::default()).await;
+    r.ctx.set_mode(crate::runloop::Mode::Auto);
+    // the question was asked before the switch
+    r.app.settings.patch(&json!({"block_internet": true})).unwrap();
+    assert_eq!(run(&r.ctx, &r.turns, Some(&agent), true).await, Outcome::Done);
+    let t = r.turns.snapshot();
+    assert!(t[2]["content"].as_str().unwrap().ends_with(crate::work::offline::NOTE), "{}", t[2]["content"]);
+    let (routes, fine) = (t[4]["content"].as_str().unwrap(), crate::work::offline::NOTE);
+    assert!(!routes.contains("00000000") && !routes.contains(fine), "no way out, and nothing failed: {routes}");
+}
+
+#[tokio::test]
+async fn a_chat_without_a_folder_has_the_users_instructions_and_no_tools() {
+    assert!(agents::talk(&Settings::default()).is_none());
+    let st = Settings { system_prompt: "Reply in French.".into(), ..Settings::default() };
+    let agent = agents::talk(&st).unwrap();
+    let (r, _) = with(vec![&text_reply("Bonjour")], st).await;
+    assert_eq!(run(&r.ctx, &r.turns, Some(&agent), true).await, Outcome::Done);
+    let sent = r.script.lock().unwrap().1.clone();
+    assert!(system_of(&sent[0]).ends_with("Reply in French."));
+    assert!(sent[0].get("tools").is_none() && sent[0].get("tool_choice").is_none());
+}

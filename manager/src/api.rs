@@ -780,6 +780,7 @@ async fn try_start_engine(app: &App, lazy: bool) -> Result<(), String> {
         wrapper,
         libs,
         conversation_dir: crate::storage::launch_conversation_dir(&text, &app.paths.root),
+        idle_unload: crate::server::launch_idle_unload(&text),
         lazy,
     })
 }

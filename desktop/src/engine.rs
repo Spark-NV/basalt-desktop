@@ -182,10 +182,20 @@ impl State {
     pub fn confirm_held(&self) -> bool {
         matches!(text(&self.data("engine-confirm")["op"]), "sleep" | "unload") && self.answering()
     }
+    /// The model the engine unloaded because nobody used it. It is still the one in use: the next request loads it.
+    pub fn paused_model(&self) -> Option<&V> {
+        let models = list(&self.frame["models"]);
+        let loaded = |m: &V| matches!(text(&m["status"]["value"]), "loaded" | "loading");
+        if self.server["state"] != "running" || !self.loading_model().is_empty() || models.iter().any(loaded) {
+            return None;
+        }
+        models.iter().find(|m| m["idle_unloaded"] == true)
+    }
     /// The engine runs and holds none of its models: the last one was unloaded, or one did not load.
     pub fn nothing_loaded(&self) -> bool {
         let models = list(&self.frame["models"]);
-        self.server["state"] == "running"
+        self.paused_model().is_none()
+            && self.server["state"] == "running"
             && !models.is_empty()
             && self.loading_model().is_empty()
             && models.iter().all(|m| matches!(text(&m["status"]["value"]), "unloaded" | "failed"))

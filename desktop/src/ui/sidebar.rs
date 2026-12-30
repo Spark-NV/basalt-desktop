@@ -9,6 +9,7 @@ const SELECTED: u32 = 0x1e1f23;
 const SIDEBAR_INSET: f32 = 10.;
 /// A row of the list with the gap above it.
 const ROW_HEIGHT: f32 = 38.;
+const HEADING_HEIGHT: f32 = 34.;
 const DOTS: f32 = 28.;
 const DOTS_TOP: f32 = (ROW_HEIGHT - 2. - DOTS) * 0.5;
 
@@ -23,20 +24,47 @@ struct Item {
     press: Press,
     options: Option<Press>,
 }
+/// Where a chat's title begins: under its project's name, or at the edge in Chat.
+fn chat_inset(talk: bool) -> f32 {
+    if talk { 12. } else { 39. }
+}
 /// Projects stand apart: a little below a folded one, more below the last chat of an open one.
 fn room_below(row: &Row) -> f32 {
     match row {
+        Row::Talk | Row::Code => 0.,
         Row::Project { open: false, .. } => 2.,
         Row::Chat { last: true, .. } | Row::More { .. } | Row::Less { .. } => 10.,
         _ => 0.,
     }
 }
-fn more_row(cx: &Cx, group: usize, title: String, keyboard: bool) -> Stateful<Div> {
+/// The heading of a list, with the button that adds to it.
+fn section_row(cx: &Cx, talk: bool, keyboard: bool) -> Div {
+    let (title, id, symbol, tip) = if talk {
+        ("Chat", "new-talk", "plusc", "New chat without a folder")
+    } else {
+        ("Code", "add-project", "fplus", "Add a folder")
+    };
+    let add = move |s: &mut State| if talk { s.new_talk() } else { s.picker("project") };
+    row()
+        .flex_none()
+        .h(px(HEADING_HEIGHT))
+        .pl(px(12.))
+        .pr(px(4.))
+        .child(
+            label(title, 13., DIM).line_height(px(20.15)).flex_1().measure(if talk { "talk" } else { "projects" }, cx),
+        )
+        .child(
+            tab_stop(action(cx, id, icon_control(symbol, 28., 28., 17., HOVER), add), keyboard)
+                .debug_selector(move || id.into())
+                .tooltip(move |_, cx| cx.new(|_| Tip(tip.into())).into()),
+        )
+}
+fn more_row(cx: &Cx, group: usize, title: String, inset: f32, keyboard: bool) -> Stateful<Div> {
     let face = row()
         .mt(px(2.))
         .h(px(ROW_HEIGHT - 2.))
         .flex_none()
-        .pl(px(39.))
+        .pl(px(inset))
         .rounded(px(8.))
         .text_size(px(15.))
         .line_height(px(23.25))
@@ -199,34 +227,23 @@ impl Desktop {
                     tab_stop(action(cx, title, nav_item(symbol, title, s.page == page), move |s| s.go(page)), keyboard)
                 },
             ));
-        let projects = row()
-            .flex_none()
-            .h(px(34.))
-            .pl(px(12.))
-            .pr(px(4.))
-            .child(label("Projects", 13., DIM).line_height(px(20.15)).flex_1().measure("projects", cx))
-            .child(
-                tab_stop(
-                    action(cx, "add-project", icon_control("fplus", 28., 28., 17., HOVER), |s| s.picker("project")),
-                    keyboard,
-                )
-                .debug_selector(|| "add-project".into())
-                .tooltip(|_, cx| cx.new(|_| Tip("Add a folder".into())).into()),
-            );
         let rows = s.sidebar_rows();
         let marks = s.project_marks();
         let width = f32::from(sidebar_width(s, window)) - 2. * SIDEBAR_INSET;
         // rows of one height share a key: folding a project moves the others and measures none of them again
-        let keys = rows.iter().map(|row| (ROW_HEIGHT + room_below(row)) as u64).collect::<Vec<_>>();
+        let height = |row: &Row| if matches!(row, Row::Talk | Row::Code) { HEADING_HEIGHT } else { ROW_HEIGHT };
+        let keys = rows.iter().map(|row| (height(row) + room_below(row)) as u64).collect::<Vec<_>>();
         let build = cx.processor(move |ui: &mut Desktop, i: usize, _, cx| {
             let row = &rows[i];
+            let keyboard = ui.sidebar_keys.keyboard;
+            let inset = |group: usize| chat_inset(ui.s.groups()[group].folder.is_null());
             let body = match *row {
+                Row::Talk => return section_row(cx, true, keyboard).into_any_element(),
+                Row::Code => return section_row(cx, false, keyboard).into_any_element(),
                 Row::Project { group, open } => ui.project_row(group, open, marks.get(group).copied(), cx),
                 Row::Chat { at, .. } => ui.history_row(at, cx),
-                Row::More { group, count } => {
-                    more_row(cx, group, format!("Show {count} more"), ui.sidebar_keys.keyboard)
-                }
-                Row::Less { group } => more_row(cx, group, "Show less".into(), ui.sidebar_keys.keyboard),
+                Row::More { group, count } => more_row(cx, group, format!("Show {count} more"), inset(group), keyboard),
+                Row::Less { group } => more_row(cx, group, "Show less".into(), inset(group), keyboard),
             };
             div().mb(px(room_below(row))).child(body).into_any_element()
         });
@@ -245,7 +262,6 @@ impl Desktop {
             .pb(px(12.))
             .child(header)
             .child(nav)
-            .child(projects)
             .child(history)
             .when_some(self.manager_update_row(cx), Div::child)
             .when(s.update_ready(), |d| {
@@ -375,7 +391,8 @@ impl Desktop {
         let open = s.modal.as_deref() == Some("chat-options") && s.data("selected-chat")["id"] == id;
         let row_id = format!("chat-{id}");
         let ink = if active || self.sidebar_keys.hovered.as_ref() == Some(&row_id) { INK } else { SOFT };
-        let face = row().pl(px(39.)).child(ellipsized(title.clone(), "Geist", 15., ink));
+        let face =
+            row().pl(px(chat_inset(chat["folder"].is_null()))).child(ellipsized(title.clone(), "Geist", 15., ink));
         let target = id.clone();
         let item = Item {
             tip: title,
@@ -398,9 +415,7 @@ impl Desktop {
         let s = &self.s;
         let g = &s.groups()[group];
         let id = text(&g.folder["id"]).to_owned();
-        // chats saved without a folder are kept together, and leave one by one
-        let loose = g.folder.is_null();
-        let name = if loose { "No folder" } else { text(&g.folder["name"]) }.to_owned();
+        let name = text(&g.folder["name"]).to_owned();
         let face = row()
             .gap(px(10.))
             .pl(px(12.))
@@ -417,7 +432,7 @@ impl Desktop {
                         .truncate(),
                 )
             });
-        let menu = s.modal.as_deref() == Some("project-options") && s.groups.selected == id && !loose;
+        let menu = s.modal.as_deref() == Some("project-options") && s.groups.selected == id;
         let target = id.clone();
         let item = Item {
             id: format!("project-{id}"),
@@ -433,7 +448,7 @@ impl Desktop {
             // an open project shows its chats, and they say it themselves
             mark: mark.flatten().filter(|_| !open),
             press: Box::new(move |s| s.toggle_fold(group)),
-            options: (!loose).then(|| Box::new(move |s: &mut State| s.open_project_menu(&target)) as Press),
+            options: Some(Box::new(move |s| s.open_project_menu(&target))),
         };
         self.list_row(item, face, cx)
     }

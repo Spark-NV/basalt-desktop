@@ -241,11 +241,10 @@ fn local_machine_to_approval() {
     });
     wait(&mut s, "demo hidden from history", |s| s.data("after-demo")["chats"].is_array());
     assert!(list(&s.data("after-demo")["chats"]).is_empty());
-    wait(&mut s, "Salty suggestions before opening", |s| s.greeting.ready.is_some() || s.greeting.error.is_some());
+    s.show_panel(Panel::Salty);
+    wait(&mut s, "Salty suggestions", |s| s.greeting.ready.is_some() || s.greeting.error.is_some());
     assert!(s.greeting.error.is_none(), "{:?}", s.greeting.error);
     let q = s.greeting.ready.as_ref().unwrap()[0].clone();
-    s.show_panel(Panel::Salty);
-    assert_eq!(s.greeting.questions()[0], q);
     s.ask_salty(&q);
     wait(&mut s, "Salty temporary reply", |s| {
         !s.salty.streaming && s.salty.turns.iter().any(|t| t["role"] == "assistant")
@@ -652,15 +651,27 @@ fn local_machine_to_approval() {
     s.confirm_engine();
     wait(&mut s, "chat with the chosen model", |s| s.model() == "second" && s.chat.picked == "second");
     assert!(s.page == Page::Chat);
-    s.modal = Some("folder".into());
-    s.browse(env("E2E_WORK_DIR"));
-    wait(&mut s, "folder for the new chat", |s| s.data("listing")["writable"] == true);
-    s.confirm_picker();
-    wait(&mut s, "workspace for the new chat", |s| s.chat.folder.is_object());
+    let work = list(&s.folders).iter().find(|f| f["name"] == "work").expect("the first project")["id"].clone();
+    s.choose_project(text(&work));
+    assert_eq!(s.chat.folder["id"], work);
     s.fields.insert("message", "[model]".into());
     s.send(false);
     wait(&mut s, "reply from the chosen model", |s| !s.chat.streaming && s.chat.turns.len() == 2);
     assert_eq!(s.chat.turns[1]["content"], "This is second.");
+    // Talk with it: no folder, no tools, and in Chat's list.
+    s.new_talk();
+    s.fields.insert("message", "[model]".into());
+    s.send(false);
+    wait(&mut s, "reply without a folder", |s| !s.chat.streaming && s.chat.turns.len() == 2);
+    assert_eq!(s.chat.turns[1]["content"], "This is second.");
+    wait(&mut s, "the chat in its list", |s| {
+        list(&s.chats).iter().any(|c| c["id"] == s.chat.id.as_str() && c["folder"].is_null())
+    });
+    // The switch reaches the Agent and is read back.
+    s.toggle_internet();
+    wait(&mut s, "internet blocked", |s| s.internet.blocked);
+    s.toggle_internet();
+    wait(&mut s, "internet allowed", |s| !s.internet.blocked);
     // A model that does not load says so, and the one before it can be used again.
     let big = pack(&s, "TooBig.basalt");
     s.use_pack(&big);
@@ -671,7 +682,7 @@ fn local_machine_to_approval() {
     s.error.clear();
     s.use_pack(&second);
     wait(&mut s, "chat after a failed load", |s| s.model() == "second" && s.data("want-model").is_null());
-    assert!(s.page == Page::Chat && s.chat.picked == "second");
+    assert!(s.page == Page::Chat && s.chat_model() == "second");
     s.ask_engine("stop");
     assert_eq!(s.modal.as_deref(), Some("engine-confirm"));
     assert!(s.outbox.is_empty());

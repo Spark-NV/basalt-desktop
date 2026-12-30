@@ -55,7 +55,10 @@ impl State {
             Some(i) => list(&c.turns[i]["files"]),
             None => &c.files,
         };
-        if (prompt.is_empty() && files.is_empty()) || (!salty && c.folder.is_null()) || !held(&c.turns).is_empty() {
+        if (prompt.is_empty() && files.is_empty())
+            || (!salty && !c.talk && c.folder.is_null())
+            || !held(&c.turns).is_empty()
+        {
             return;
         }
         let mut body = json!({"text":prompt,"files":files});
@@ -71,7 +74,7 @@ impl State {
             self.error = self.no_images(&model);
             return;
         }
-        self.ask_of(salty, model, &mut body);
+        self.ask_of(salty, self.chat.talk, model, &mut body);
         if !salty && !self.chat.streaming {
             self.chat.panel_chosen = false;
         }
@@ -93,9 +96,15 @@ impl State {
         if salty { self.model() } else { self.chat_model() }
     }
     /// What the Agent needs to run a question besides the question: who answers, the model and how it is asked.
-    pub(crate) fn ask_of(&self, salty: bool, model: String, body: &mut V) {
-        body["agent"] = json!(if salty { "salty" } else { "work" });
-        body["mode"] = json!(if salty { "ask" } else { self.chat.mode.id() });
+    pub(crate) fn ask_of(&self, salty: bool, talk: bool, model: String, body: &mut V) {
+        body["agent"] = json!(if salty {
+            "salty"
+        } else if talk {
+            "none"
+        } else {
+            "work"
+        });
+        body["mode"] = json!(if salty || talk { "ask" } else { self.chat.mode.id() });
         body["tz_min"] = json!(-chrono::Local::now().offset().local_minus_utc() / 60);
         if !salty && let Some(think) = self.think_value(&model) {
             body["think"] = think;
@@ -253,7 +262,9 @@ impl State {
     }
     fn resume(&mut self, salty: bool, id: String, model: String) {
         let mut body = json!({"resume":true});
-        self.ask_of(salty, model, &mut body);
+        // not always the open chat
+        let talk = if id == self.chat.id { self.chat.talk } else { self.is_talk(&id) };
+        self.ask_of(salty, talk, model, &mut body);
         let args = json!(["POST", format!("/a/v1/chats/{id}/send"), body, true]);
         self.request("agent:request", args, move |s, r| match r {
             Ok(v) => {

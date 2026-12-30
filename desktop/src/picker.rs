@@ -257,8 +257,7 @@ impl State {
             }
             return;
         }
-        if !matches!(self.modal.as_deref(), Some("server-folder" | "folder" | "project")) || listing["writable"] != true
-        {
+        if !matches!(self.modal.as_deref(), Some("server-folder" | "project")) || listing["writable"] != true {
             return;
         }
         self.picks.checking = true;
@@ -273,8 +272,7 @@ impl State {
             }
             match s.modal.take().as_deref() {
                 Some("server-folder") => s.patch_preferences(json!({"model_dir":path})),
-                Some("project") => s.add_project(path),
-                _ => s.move_to_folder(path),
+                _ => s.add_project(path),
             }
         });
     }
@@ -350,7 +348,7 @@ mod tests {
     #[test]
     fn recheck_prevents_selecting_a_newly_read_only_folder() {
         let mut s = listing();
-        s.modal = Some("folder".into());
+        s.modal = Some("project".into());
         s.confirm_picker();
         s.confirm_picker();
         s.receive(json!({"id":1,"reply":{"ok":true,"value":{"path":"/demo","writable":false}}}));

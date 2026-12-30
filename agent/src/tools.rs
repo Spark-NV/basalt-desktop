@@ -30,6 +30,7 @@ pub async fn exec(
     let folder = match &agent.kind {
         Kind::Salty => return salty(ctx, agent, name, &args, turns, t).await,
         Kind::Work(f) | Kind::Sub(f) => f,
+        Kind::Talk => return Ok("Error: this chat has no tools".into()),
     };
     if name == agents::VIEW_TOOL && !agent.tools.iter().any(|t| t["function"]["name"] == name) {
         return Ok("Error: this model takes no images, so view_image is not available".into());

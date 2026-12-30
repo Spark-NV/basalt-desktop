@@ -70,8 +70,20 @@ pub struct Launch {
     pub libs: PathBuf,
     /// The folder for the engine's conversation files, when the config names none (the Manager's own).
     pub conversation_dir: Option<PathBuf>,
+    /// Seconds without requests after which the engine unloads a model until the next one, when the config names none.
+    pub idle_unload: Option<u32>,
     /// Start without loading the config's first model: the app loads another one next.
     pub lazy: bool,
+}
+
+/// How long the engine keeps a model that nobody uses: half an hour, unless the config sets `idle-unload` anywhere (the
+/// command line would win over a model's own).
+pub fn launch_idle_unload(config: &str) -> Option<u32> {
+    let v: Value = serde_json::from_str(&crate::config::strip_comments(config)).unwrap_or(Value::Null);
+    let named = std::iter::once(&v["engine"])
+        .chain(v["models"].as_array().into_iter().flatten())
+        .any(|b| b.get("idle-unload").is_some());
+    (!named).then_some(30 * 60)
 }
 
 /// The engine's command line: the wrapper, then `bin/basalt serve` bound as the launch's binding says.
@@ -83,6 +95,9 @@ pub fn command_line(l: &Launch) -> Vec<String> {
     if let Some(d) = &l.conversation_dir {
         v.push("--conversation-cache-dir".into());
         v.push(d.display().to_string());
+    }
+    if let Some(s) = l.idle_unload {
+        v.extend(["--idle-unload".to_string(), s.to_string()]);
     }
     if let Some(k) = &l.binding.key_file {
         v.push("--api-key-file".into());
@@ -695,6 +710,7 @@ mod tests {
             wrapper: vec!["systemd-run".into(), "--user".into(), "--scope".into(), "--".into()],
             libs: "/d/cuda/13.1.0.3".into(),
             conversation_dir: Some("/d/cache/conversations".into()),
+            idle_unload: Some(1800),
             lazy: false,
         }
     }
@@ -707,6 +723,7 @@ mod tests {
         assert_eq!(argv[argv.len() - 4..], ["--host", "127.0.0.1", "--port", "18080"]);
         assert!(argv.windows(2).any(|w| w[0] == "--api-key-file" && w[1] == "/d/engine.key"));
         assert!(argv.windows(2).any(|w| w[0] == "--conversation-cache-dir" && w[1] == "/d/cache/conversations"));
+        assert!(argv.windows(2).any(|w| w[0] == "--idle-unload" && w[1] == "1800"));
 
         let argv = command_line(&launch("0.0.0.0", 8080, true));
         assert_eq!(argv[argv.len() - 4..], ["--host", "0.0.0.0", "--port", "8080"]);
@@ -719,6 +736,13 @@ mod tests {
 
         let argv = command_line(&Launch { lazy: true, ..launch("127.0.0.1", 18080, true) });
         assert!(argv.contains(&"--lazy".to_string()));
+    }
+
+    #[test]
+    fn an_idle_model_unloads_after_half_an_hour_unless_the_config_says_when() {
+        assert_eq!(launch_idle_unload(r#"{"models": [{"alias": "a"}]}"#), Some(1800));
+        assert_eq!(launch_idle_unload(r#"{"engine": {"idle-unload": 0}}"#), None);
+        assert_eq!(launch_idle_unload(r#"{"models": [{"alias": "a"}, {"idle-unload": 60}]}"#), None);
     }
 
     /// An engine folder whose binary only sleeps, and the launch that starts it on `port`.
@@ -739,6 +763,7 @@ mod tests {
             wrapper: Vec::new(),
             libs: libs.clone(),
             conversation_dir: None,
+            idle_unload: None,
             lazy: false,
         }
     }

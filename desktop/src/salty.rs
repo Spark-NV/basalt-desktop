@@ -24,8 +24,8 @@ impl Greeting {
 }
 
 impl State {
-    // Warm the greeting without opening the panel, moving focus or starting a chat.
-    pub(crate) fn prefetch_salty(&mut self) {
+    /// A new model gets new questions.
+    fn refresh_greeting(&mut self) {
         if !self.page.shell() || self.machine.is_null() || self.greeting.model == self.model() {
             return;
         }
@@ -62,7 +62,7 @@ impl State {
         if !self.salty.turns.is_empty() || self.salty.streaming {
             return;
         }
-        self.prefetch_salty();
+        self.refresh_greeting();
         if self.model().is_empty() {
             if !self.machine.is_null() {
                 self.get("/m/v1/engine", |s, v| s.engine = v)
@@ -156,54 +156,14 @@ mod tests {
     fn frame(s: &mut State, model: &str) {
         s.receive(json!({"event":"stream:message","data":{"type":"state","data":{"engine":{"model":model}}}}));
     }
-    fn suggestions(s: &State) -> Vec<u64> {
-        s.outbox.iter().filter(|r| r["args"][1] == "/a/v1/salty/suggest").map(|r| r["id"].as_u64().unwrap()).collect()
-    }
-    fn reply(s: &mut State, id: u64, name: &str) {
-        s.receive(json!({"id":id,"reply":{"ok":true,"value":{"suggestions":[name,"Another question"]}}}));
-    }
     #[test]
-    fn model_frames_warm_the_greeting_once_without_moving_focus() {
+    fn nothing_is_asked_in_the_background() {
         let mut s = loaded();
         s.machine = json!({"id":"demo"});
         s.page = Page::Chat;
-        s.focus = Some("message");
-        for _ in 0..5 {
-            frame(&mut s, "tiny");
-        }
-        assert_eq!(s.panel, Panel::Closed);
-        assert_eq!(s.focus, Some("message"));
-        let requests = suggestions(&s);
-        assert_eq!(requests.len(), 1);
-        reply(&mut s, requests[0], "Live question");
-        s.show_panel(Panel::Salty);
-        assert_eq!(s.greeting.questions()[0], "Live question");
-        assert_eq!(suggestions(&s).len(), 1);
-        s.show_panel(Panel::Closed);
-        s.show_panel(Panel::Salty);
-        assert_eq!(s.greeting.questions()[0], "Live question");
-        let id = suggestions(&s)[1];
-        reply(&mut s, id, "Refreshed question");
-        assert_eq!(s.greeting.questions()[0], "Live question");
-        s.reset_salty();
-        assert_eq!(s.greeting.questions()[0], "Refreshed question");
-    }
-    #[test]
-    fn model_switch_discards_questions_and_rejects_stale_answers() {
-        let mut s = loaded();
-        s.machine = json!({"id":"demo"});
-        s.page = Page::Chat;
-        frame(&mut s, "first");
-        frame(&mut s, "second");
-        let requests = suggestions(&s);
-        reply(&mut s, requests[1], "Second");
-        reply(&mut s, requests[0], "First");
-        s.show_panel(Panel::Salty);
-        assert_eq!(s.greeting.questions()[0], "Second");
-        frame(&mut s, "");
-        assert!(s.greeting.ready.is_none());
-        assert!(!s.greeting.questions().contains(&"Second"));
-        assert_eq!(suggestions(&s).len(), 2);
+        frame(&mut s, "tiny");
+        frame(&mut s, "other");
+        assert!(!s.outbox.iter().any(|r| r["args"][1] == "/a/v1/salty/suggest"));
     }
     #[test]
     fn greeting_uses_the_selected_endpoint_and_ignores_a_late_reply() {

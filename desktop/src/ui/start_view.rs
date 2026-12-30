@@ -40,30 +40,6 @@ fn folder_row(symbol: &'static str, title: &str, selected: bool) -> Div {
         )
 }
 impl Desktop {
-    pub(super) fn recent_folders(&self, cx: &Cx) -> Div {
-        let s = &self.s;
-        let mut entries = list(&s.folders).iter().take(5).collect::<Vec<_>>();
-        if s.chat.folder.is_object() && !entries.iter().any(|f| f["path"] == s.chat.folder["path"]) {
-            entries.insert(0, &s.chat.folder);
-        }
-        col()
-            .gap(px(6.))
-            .children(entries.into_iter().enumerate().map(|(i, f)| {
-                let path = text(&f["path"]).to_owned();
-                let body = folder_row("folder", text(&f["name"]), s.chat.folder["path"] == path)
-                    .when(i == 0, |d| d.measure("pick-first", cx))
-                    .child(
-                        label(project_path(&path), 13., 0x84878e)
-                            .flex_1()
-                            .text_right()
-                            .min_w_0()
-                            .font_family("Geist Mono")
-                            .truncate(),
-                    );
-                action(cx, ("folder", i), body, move |s| s.move_to_folder(path.clone()))
-            }))
-            .child(action(cx, "pick-other", folder_row("plus", "Choose another folder", false), |s| s.picker("folder")))
-    }
     pub(super) fn empty_chat(&self, cx: &Cx) -> Div {
         let s = &self.s;
         let name = (!s.chat_model().is_empty()).then(|| engine_view::display_name(s, s.chat_model(), ""));
@@ -71,9 +47,9 @@ impl Desktop {
         let start = s.configured() && s.server["state"] != "running" && s.server["state"] != "starting";
         col()
             .w_full().max_w(px(520.)).flex_none()
-            .child(label("What are we working on?",30.,0xe9eaec).measure("pick-title",cx).line_height(px(33.)).font_family("BasaltDisplay").text_center())
+            .child(label(if s.chat.talk { "What's on your mind?" } else { "What are we working on?" },30.,0xe9eaec).measure("pick-title",cx).line_height(px(33.)).font_family("BasaltDisplay").text_center())
             // the composer has the project; without any, the first one is chosen here
-            .when(list(&s.folders).is_empty() && !s.folders.is_null(), |d| {
+            .when(!s.chat.talk && list(&s.folders).is_empty() && !s.folders.is_null(), |d| {
                 d.child(label(format!("Pick the folder {who} works in. It reads and edits files only there."), 15., SOFT).line_height(px(23.25)).measure("pick-sub",cx).text_center().mt(px(10.)).mb(px(28.)))
                     .child(action(cx, "pick-first", folder_row("fplus", "Choose a folder", false).measure("pick-first", cx), |s| s.picker("project")))
             })

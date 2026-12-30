@@ -17,6 +17,7 @@ use crate::outputs::PREFIX;
 use crate::runloop::Ctx;
 use crate::settings::Settings;
 use crate::turns::Turns;
+use crate::work::offline::NOTE;
 use crate::work::output::{File, Output};
 use crate::work::process::{end_left, Life, Process};
 
@@ -233,7 +234,11 @@ impl Job {
             true => "still running".into(),
             false => summary(&out, self.exit(), self.why()),
         };
-        (format!("{}\n{out}", self.how()), note)
+        let mut text = format!("{}\n{out}", self.how());
+        if self.process.offline && !self.running() && self.exit() != Some(0) {
+            text = format!("{}\n{NOTE}", text.trim_end());
+        }
+        (text, note)
     }
 
     /// As the window lists it.
@@ -362,8 +367,10 @@ impl Jobs {
                 }
             }
         };
+        // as it is now, not when the question was sent
+        let offline = app.settings.get().block_internet;
         let process =
-            Process::start(ask.dir, ask.command, &self.mark(n), Output::new(ask.keep, Box::new(open))).await?;
+            Process::start(ask.dir, ask.command, &self.mark(n), Output::new(ask.keep, Box::new(open)), offline).await?;
         let job = Arc::new(Job {
             n,
             chat: ask.chat.into(),

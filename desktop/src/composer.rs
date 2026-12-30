@@ -43,7 +43,6 @@ impl State {
         };
         self.side_off = v["side_off"] == true;
         self.load_folds(&v["folded"]);
-        self.load_buddy(&v);
         self.composer.file = Some(file);
         self.composer.choices = v;
         self.chat.mode = self.usual_mode();
@@ -101,7 +100,7 @@ impl State {
         if !crate::chat::held(&self.chat.turns).is_empty() {
             return "Answer the request above first".into();
         }
-        if self.chat.folder.is_null() {
+        if self.chat.folder.is_null() && !self.chat.talk {
             return "Pick a folder to start".into();
         }
         if !crate::asking::questions(&self.chat).is_empty() {
@@ -265,6 +264,19 @@ mod tests {
         let req = s.outbox.pop().unwrap();
         assert_eq!(req["args"][1], "/a/v1/chats/chat/send");
         req["args"][2].clone()
+    }
+    #[test]
+    fn a_chat_without_a_folder_sends_only_when_it_is_in_chat() {
+        let mut s = ready();
+        s.chat.folder = V::Null;
+        s.fields.insert("message", "hi".into());
+        s.send(false);
+        assert!(s.outbox.is_empty(), "Code asks for a folder first");
+        s.chat.talk = true;
+        s.chat.mode = Mode::Auto;
+        let body = send(&mut s);
+        assert_eq!((&body["agent"], &body["mode"]), (&json!("none"), &json!("ask")));
+        assert_eq!(send(&mut ready())["agent"], "work");
     }
     #[test]
     fn a_picture_is_refused_with_what_is_true_for_the_model() {

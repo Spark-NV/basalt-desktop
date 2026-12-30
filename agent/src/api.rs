@@ -300,9 +300,6 @@ async fn keep_draft(State(app): S, Path(id): Path<String>, Json(b): Json<Draft>)
 
 #[derive(Deserialize)]
 struct Change {
-    /// The chat's project folder, opened by path.
-    #[serde(default)]
-    folder: Option<Value>,
     /// A title the user gave it; the model no longer names it.
     #[serde(default)]
     title: Option<String>,
@@ -311,17 +308,13 @@ struct Change {
     mode: Option<Mode>,
 }
 
-/// Give a chat its project folder (a chat that had none opens one from the files panel), rename it, or change its mode.
+/// Rename a chat, or change its mode. Its folder stays what it was made with: one without a folder never gets one.
 async fn change(State(app): S, Path(id): Path<String>, Json(b): Json<Change>) -> R {
     let s = session(&app, &id)?;
-    if let Some(f) = &b.folder {
-        let _io = app.chat_io.lock().unwrap();
-        *s.folder.lock().unwrap() = projects::open(&app, f)?;
-    }
     if let Some(m) = b.mode {
         app.set_mode(&s, m);
         // kept with the chat's next message: switching to and fro does not make it the newest chat
-        if b.folder.is_none() && b.title.is_none() {
+        if b.title.is_none() {
             return Ok(Json(view_head(&app, &s)));
         }
     }
@@ -528,6 +521,7 @@ fn reply(
     let agent: Option<Agent> = match (b.agent.as_str(), folder) {
         ("salty", _) => Some(agents::salty()),
         ("work", Some(f)) => Some(agents::work(&f, &app.name, b.vision, &settings)),
+        ("none", _) => agents::talk(&settings),
         _ => None,
     };
     if let Some(n) = b.from {

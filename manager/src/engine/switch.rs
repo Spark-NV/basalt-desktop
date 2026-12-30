@@ -275,6 +275,7 @@ impl Switcher {
             libs: super::cuda::ready(&self.paths)
                 .ok_or("the CUDA libraries are not fetched yet: start the engine once")?,
             conversation_dir: crate::storage::launch_conversation_dir(&text, &self.paths.root),
+            idle_unload: crate::server::launch_idle_unload(&text),
             lazy: false,
         })
     }

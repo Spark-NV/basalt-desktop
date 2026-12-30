@@ -103,8 +103,10 @@ fn writing_detail(f: &V, writing: f64) -> String {
 /// Where the loaded model's experts are, or its weights when it has none.
 fn placement(s: &State) -> Stat {
     let f = &s.frame;
-    if s.nothing_loaded() {
-        return Stat { title: "Weights in VRAM", value: String::new(), unit: "GiB", detail: "No model loaded".into() };
+    let paused = s.paused_model().is_some();
+    if paused || s.nothing_loaded() {
+        let detail = if paused { "Model paused" } else { "No model loaded" }.into();
+        return Stat { title: "Weights in VRAM", value: String::new(), unit: "GiB", detail };
     }
     if let Some([gpu, peer, cpu, disk]) = tiers(f) {
         let rest = [(peer, "on the second card"), (cpu, "in RAM"), (disk, "on disk")]

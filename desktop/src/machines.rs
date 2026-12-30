@@ -105,6 +105,13 @@ mod tests {
         s.frame = json!({"engine":{"model":"demo"},"models":failed});
         assert!(s.nothing_loaded());
         assert_eq!(s.server_status(&s.machine), Idle);
+        // a model unloaded for being idle is still the one that answers next
+        let mut paused = s.frame.clone();
+        paused["models"][0]["idle_unloaded"] = json!(true);
+        let failed = std::mem::replace(&mut s.frame, paused);
+        assert_eq!((s.paused_model().is_some(), s.nothing_loaded(), s.model()), (true, false, "demo"));
+        assert_eq!(s.server_status(&s.machine), Ready);
+        s.frame = failed;
         s.cache.insert("loading-model".into(), json!("demo"));
         assert!(!s.nothing_loaded(), "one is on its way");
         s.cache.remove("loading-model");

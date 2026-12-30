@@ -132,18 +132,16 @@ impl State {
         }
     }
     pub fn show_panel(&mut self, panel: Panel) {
-        if std::mem::take(&mut self.buddy.opening) {
-            if panel == Panel::Salty {
-                return;
-            }
-        } else if panel == Panel::Salty && self.buddy.in_the_way {
-            // the panel makes the text field narrower: Salty leaves it first
-            self.buddy.opening = true;
-            return;
-        }
         self.chat.panel_chosen = true;
         self.panel = if self.panel == panel { Panel::Closed } else { panel };
+        self.leave_project_panel();
         self.refresh_panel();
+    }
+    /// A chat without a project has nothing to show in the project's panels.
+    pub(crate) fn leave_project_panel(&mut self) {
+        if self.chat.talk && matches!(self.panel, Panel::Files | Panel::Changes) {
+            self.panel = Panel::Closed;
+        }
     }
     pub fn refresh_panel(&mut self) {
         match self.panel {

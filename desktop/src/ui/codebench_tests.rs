@@ -66,6 +66,25 @@ fn the_form_starts_what_it_shows(cx: &mut TestAppContext) {
     });
 }
 #[gpui::test]
+fn an_engine_that_is_off_is_started_here(cx: &mut TestAppContext) {
+    let (view, cx) = page(cx, false);
+    assert!(cx.debug_bounds("bench-start-engine").is_none());
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.server = json!({"state":"stopped"});
+            ui.s.codebench.view["away"] = json!("Connection refused");
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("bench-start").is_none());
+    press(cx, "bench-start-engine");
+    cx.update(|_, app| {
+        let sent = &view.read(app).s.outbox.last().unwrap()["args"];
+        assert_eq!(*sent, json!(["POST", "/m/v1/server/start", {"lazy":true}]));
+    });
+}
+#[gpui::test]
 fn a_running_test_takes_the_place_of_the_form(cx: &mut TestAppContext) {
     let (view, cx) = page(cx, true);
     assert!(cx.debug_bounds("bench-running").is_some() && cx.debug_bounds("bench-start").is_none());

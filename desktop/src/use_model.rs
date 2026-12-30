@@ -155,8 +155,12 @@ impl State {
         self.cache.remove("want-sent");
     }
     /// Whether to start the engine without a model: the wanted one is not the first entry, the one the engine loads by
-    /// itself, so loading that first would only fill the cards to empty them again.
+    /// itself, so loading that first would only fill the cards to empty them again. Nor for a coding test, which loads
+    /// each of its models itself.
     pub(crate) fn starts_empty(&self) -> bool {
+        if self.page == Page::CodeBench {
+            return true;
+        }
         let Some(alias) = self.cache.get(WANT).and_then(V::as_str) else { return false };
         crate::entry::config(text(&self.config["text"])).is_ok_and(|cfg| {
             list(&cfg["models"]).first().is_some_and(|m| !text(&m["alias"]).eq_ignore_ascii_case(alias))

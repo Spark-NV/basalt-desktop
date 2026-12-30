@@ -40,7 +40,7 @@ impl CodeBench {
     }
     /// How soon to look again.
     pub fn pause(&self) -> Duration {
-        Duration::from_secs(if self.running().is_some() { 2 } else { 8 })
+        Duration::from_secs(if self.running().is_some() || self.view["away"].is_string() { 2 } else { 8 })
     }
     /// The effort a model is tested with, by name.
     pub fn effort<'a>(&'a self, model: &'a V) -> &'a str {
@@ -147,7 +147,8 @@ impl State {
     pub fn bench_blocked(&self) -> Option<String> {
         let b = &self.codebench;
         let said = |v: &V| v.as_str().map(str::to_owned);
-        said(&b.view["docker"]).or_else(|| said(&b.view["away"])).or_else(|| {
+        let away = || said(&b.view["away"]).map(|why| self.bench_engine().map_or(why, str::to_owned));
+        said(&b.view["docker"]).or_else(away).or_else(|| {
             if b.models.is_empty() {
                 Some("Choose at least one model.".into())
             } else if self.bench_count().is_none() {
@@ -156,6 +157,24 @@ impl State {
                 None
             }
         })
+    }
+    /// What the engine is doing while it does not answer. None when that does not explain it.
+    fn bench_engine(&self) -> Option<&'static str> {
+        match text(&self.server["state"]) {
+            _ if self.data("engine-busy") == true => Some("The engine is starting…"),
+            "starting" => Some("The engine is starting…"),
+            "stopped" => Some("The engine is not running."),
+            "failed" => Some("The engine stopped because of a problem. Its log is on the Engine page."),
+            _ => None,
+        }
+    }
+    /// A test waits only for the engine, and the page can start it.
+    pub fn bench_can_start_engine(&self) -> bool {
+        let view = &self.codebench.view;
+        view["docker"].is_null()
+            && view["away"].is_string()
+            && self.data("engine-busy") != true
+            && matches!(text(&self.server["state"]), "stopped" | "failed")
     }
     pub fn start_codebench(&mut self) {
         let Some(count) = self.bench_count().filter(|_| self.bench_blocked().is_none()) else { return };
@@ -283,6 +302,22 @@ mod tests {
         assert!(s.bench_blocked().unwrap().contains("not running"));
         s.start_codebench();
         assert!(s.outbox.is_empty());
+    }
+    #[test]
+    fn an_engine_that_is_off_starts_from_the_page_without_a_model() {
+        let mut s = page(false);
+        s.config = json!({"text":r#"{"models":[{"alias":"A","model":"/m/a.basalt"}]}"#});
+        s.server = json!({"state":"stopped"});
+        assert!(!s.bench_can_start_engine(), "it answers");
+        s.codebench.view["away"] = json!("Connection refused");
+        assert_eq!(s.bench_blocked().unwrap(), "The engine is not running.");
+        assert!(s.bench_can_start_engine());
+        assert_eq!(s.codebench.pause(), Duration::from_secs(2), "the page follows soon after the engine");
+        s.server_op("start");
+        assert_eq!(s.outbox.last().unwrap()["args"], json!(["POST", "/m/v1/server/start", {"lazy":true}]));
+        assert!(!s.bench_can_start_engine() && s.bench_blocked().unwrap().contains("starting"));
+        answer(&mut s, json!({"ok":true,"value":{"state":"running"}}));
+        assert_eq!(s.bench_blocked().unwrap(), "Connection refused", "an engine that runs has another reason");
     }
     #[test]
     fn the_time_ahead_comes_from_earlier_tests() {

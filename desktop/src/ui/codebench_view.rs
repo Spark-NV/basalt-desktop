@@ -288,7 +288,12 @@ impl Desktop {
             return foot.child(label(format!("{doing}…"), 14., SOFT));
         }
         if let Some(why) = s.bench_blocked() {
-            return foot.child(label(why, 14., WARN).measure("bench-blocked", cx));
+            let start = primary_button(cx, "Start the engine", |s| s.server_op("start"))
+                .flex_none()
+                .debug_selector(|| "bench-start-engine".into());
+            return foot
+                .child(label(why, 14., WARN).flex_1().min_w_0().measure("bench-blocked", cx))
+                .when(s.bench_can_start_engine(), |d| d.child(start));
         }
         let count = s.bench_count().unwrap_or_default();
         let models = b.models.len() as u64;

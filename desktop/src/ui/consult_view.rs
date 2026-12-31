@@ -52,6 +52,13 @@ fn runs(m: &V) -> String {
         None => WAYS.iter().find(|w| m["via"] == w.0).map_or("Automatic", |w| w.1).into(),
     }
 }
+/// A reasoning level in words.
+fn effort(level: &str) -> String {
+    match level {
+        "xhigh" => "Extra high".into(),
+        level => level[..1].to_uppercase() + &level[1..],
+    }
+}
 /// What there is to know about a provider, in one line.
 fn offer(p: &V) -> String {
     let million = |k: &str| p[k].as_f64().unwrap_or_default() * 1e6;
@@ -220,7 +227,27 @@ impl Desktop {
             press(cx, format!("consult-plan-{id}"), face, move |s| s.pick_consult_model(&id, !on))
         });
         let hint = wrapped("Press the models you want to ask. The framed ones are on your list.", SOFT);
-        col().w_full().gap(px(8.)).child(hint).child(row().flex_wrap().gap(px(6.)).children(models))
+        let picked = list(&c.view["models"]).iter().filter(|m| !list(&m["efforts"]).is_empty());
+        let models = col().w_full().gap(px(8.)).child(hint).child(row().flex_wrap().gap(px(6.)).children(models));
+        models.children(picked.map(|m| self.plan_effort(m, cx)))
+    }
+
+    /// How hard a model of the plan thinks.
+    fn plan_effort(&self, m: &V, cx: &Cx) -> Div {
+        let id = text(&m["id"]);
+        let usual = match text(&m["usual_effort"]) {
+            "" => "Default".into(),
+            level => format!("Default ({})", effort(level).to_lowercase()),
+        };
+        let levels = list(&m["efforts"]).iter().map(|e| (text(e), effort(text(e))));
+        let levels = [("", usual)].into_iter().chain(levels).map(|(level, name)| {
+            let (of, to) = (id.to_owned(), level.to_owned());
+            let face = choice(name, text(&m["effort"]) == level);
+            press(cx, format!("consult-think-{id}-{level}"), face, move |s| s.choose_consult_effort(&of, &to))
+        });
+        let name = text(&m["name"]);
+        let title = format!("Reasoning of {}", name.strip_prefix("ChatGPT: ").unwrap_or(name));
+        col().w_full().gap(px(6.)).child(wrapped(title, SOFT)).child(row().flex_wrap().gap(px(6.)).children(levels))
     }
 
     fn consult_search(&self, cx: &Cx) -> Div {

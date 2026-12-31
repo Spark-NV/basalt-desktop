@@ -99,7 +99,9 @@ async fn world() -> World {
         o.stream.clone()
     };
     let revoke = move |Form(f): Form<BTreeMap<String, String>>| async move { r.lock().unwrap().forms.push(f) };
-    let list = json!({"models": [{"slug": "big", "display_name": "Big", "visibility": "list"},
+    let list = json!({"models": [{"slug": "big", "display_name": "Big", "visibility": "list",
+        "default_reasoning_level": "medium", "supported_reasoning_levels": [{"effort": "low"}, {"effort": "max"},
+            {"effort": "ultra"}]},
         {"slug": "hidden", "visibility": "hide"}]});
     let app = Router::new()
         .route("/api/accounts/oauth/token", post(token))
@@ -175,7 +177,15 @@ async fn the_first_sign_in_registers_the_app_and_the_next_one_uses_it() {
     assert_eq!((a.text.as_str(), a.read, a.cost), ("Because", 3, Some(0.)));
     let q = w.openai.lock().unwrap().question.clone();
     assert_eq!((&q["store"], &q["stream"], &q["instructions"]), (&json!(false), &json!(true), &json!("You review.")));
-    assert!(q["max_output_tokens"].is_null());
+    assert!(q["max_output_tokens"].is_null() && q["reasoning"].is_null());
+    // it thinks as hard as the user chose, among the levels it has
+    assert_eq!(w.store.view()["models"][0]["efforts"], json!(["low", "max"]));
+    assert!(w.store.set_effort("chatgpt:big", "ultra").await.is_err());
+    w.store.set_effort("chatgpt:big", "max").await.unwrap();
+    w.ask(done()).await.unwrap();
+    assert_eq!(w.openai.lock().unwrap().question["reasoning"], json!({"effort": "max"}));
+    w.store.set_effort("chatgpt:big", "").await.unwrap();
+    assert!(w.store.view()["models"][0]["effort"].is_null());
     // signed out, the account is known and its models are not offered
     w.store.sign_out().await.unwrap();
     assert_eq!(w.openai.lock().unwrap().forms.last().unwrap()["token"], "refresh-1");

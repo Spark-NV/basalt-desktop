@@ -35,6 +35,8 @@ struct Saved {
     models: Vec<String>,
     /// Who runs them, where the user chose it.
     via: BTreeMap<String, Via>,
+    /// How hard they think, where the user chose it.
+    effort: BTreeMap<String, String>,
     /// The roles the user wrote.
     roles: Vec<Role>,
     groups: Vec<Group>,
@@ -48,8 +50,10 @@ struct Saved {
 
 impl Default for Saved {
     fn default() -> Self {
-        let (openrouter, chatgpt, models, via, roles, groups, spent) = Default::default();
-        Saved { openrouter, chatgpt, models, via, roles, groups, once: 1., month: 20., private: true, spent }
+        let (openrouter, chatgpt, models, via, effort) = Default::default();
+        let (roles, groups, spent) = Default::default();
+        let (once, month, private) = (1., 20., true);
+        Saved { openrouter, chatgpt, models, via, effort, roles, groups, once, month, private, spent }
     }
 }
 
@@ -299,6 +303,22 @@ impl Store {
         })
     }
 
+    /// Choose how hard a model thinks; an empty choice leaves it to the model.
+    pub async fn set_effort(&self, id: &str, effort: &str) -> Result<(), String> {
+        if !self.picked().iter().any(|m| m == id) {
+            return Err(format!("{id} is not on your list."));
+        }
+        if !effort.is_empty() && !self.model(id).await?.efforts.iter().any(|e| e == effort) {
+            return Err(format!("This model has no reasoning level {effort}."));
+        }
+        self.change(|s| {
+            s.effort.remove(id);
+            if !effort.is_empty() {
+                s.effort.insert(id.to_owned(), effort.to_owned());
+            }
+        })
+    }
+
     /// A model with the price of the provider the user chose, as far as its providers were read.
     fn routed(&self, m: &Model, via: &Via) -> Model {
         let known = self.providers.lock().unwrap().get(&m.id).map(|(_, list)| list.clone());
@@ -358,6 +378,7 @@ impl Store {
                 s.models.push(id.to_owned());
             } else {
                 s.via.remove(id);
+                s.effort.remove(id);
             }
         })
     }
@@ -447,11 +468,11 @@ impl Store {
         wrote: impl FnMut(usize),
     ) -> Result<Answer, String> {
         let Some((to, model)) = catalog::split(id) else { return Err(format!("{id} is no model")) };
-        let (key, private, via) = {
+        let (key, private, via, effort) = {
             let s = self.saved.lock().unwrap();
-            (s.openrouter.clone(), s.private, s.via(id))
+            (s.openrouter.clone(), s.private, s.via(id), s.effort.get(id).cloned())
         };
-        let ask = Ask { model, role, messages, write, private, via };
+        let ask = Ask { model, role, messages, write, private, via, effort: effort.as_deref() };
         if to == CHATGPT {
             return chatgpt::ask(&self.http, &self.openai, &self.token().await?, &ask, wrote).await;
         }
@@ -478,6 +499,7 @@ impl Store {
                 None => json!({"id": id, "name": catalog::split(id).map_or(id.as_str(), |x| x.1)}),
             };
             v["via"] = json!(via);
+            v["effort"] = json!(s.effort.get(id));
             v
         };
         let chatgpt = json!({"on": s.chatgpt.is_in(), "known": s.chatgpt.is_known(), "email": s.chatgpt.email,

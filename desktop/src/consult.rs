@@ -287,6 +287,10 @@ impl State {
     pub fn choose_consult_provider(&mut self, id: &str, via: V) {
         self.change_consult("/via", json!({"model": id, "via": via}), |_| {});
     }
+    /// How hard a model thinks; an empty choice leaves it to the model.
+    pub fn choose_consult_effort(&mut self, id: &str, effort: &str) {
+        self.change_consult("/effort", json!({"model": id, "effort": effort}), |_| {});
+    }
     pub fn save_consult_limits(&mut self) {
         let read = |s: &State, key| s.field(key).trim().trim_start_matches('$').replace(',', ".").parse::<f64>().ok();
         let (Some(once), Some(month)) = (read(self, ONCE), read(self, MONTH)) else {

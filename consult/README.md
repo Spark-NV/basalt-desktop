@@ -27,6 +27,7 @@ under the Apache License 2.0, kept in `LICENSE-pal`.
 - ChatGPT: OpenAI's [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) for open source
   apps. The browser comes back to a port of 127.0.0.1, so it has to run on the computer of the Agent. What is asked
   counts on the user's plan and costs no dollars; nothing is stored at OpenAI by the request (`store: false`).
+  How hard each model thinks can be chosen among the levels that the account's list names for it.
 
 ## One consultation
 

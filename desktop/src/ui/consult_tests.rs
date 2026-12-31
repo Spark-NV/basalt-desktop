@@ -77,7 +77,13 @@ fn the_page_takes_a_key_and_then_models_and_limits(cx: &mut TestAppContext) {
         assert_eq!(ui.s.outbox.pop().unwrap()["args"][2], json!({"model": "b", "via": {"only": "p1"}}));
         ui.s.consult.busy = false;
         ui.s.consult.view["chatgpt"] = json!({"on": true});
-        ui.s.consult.view["models"] = json!([{"id": "chatgpt:big", "name": "ChatGPT: Big"}]);
+        ui.s.consult.view["models"] = json!([{"id": "chatgpt:big", "name": "ChatGPT: Big", "efforts": ["low", "xhigh"],
+            "usual_effort": "low", "effort": "low"}]);
+    });
+    press(cx, "consult-think-chatgpt:big-xhigh");
+    change(&ui, cx, |ui| {
+        assert_eq!(ui.s.outbox.pop().unwrap()["args"][2], json!({"model": "chatgpt:big", "effort": "xhigh"}));
+        ui.s.consult.busy = false;
     });
     press(cx, "consult-plan-chatgpt:big");
     change(&ui, cx, |ui| {

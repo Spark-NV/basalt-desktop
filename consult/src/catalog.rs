@@ -5,7 +5,7 @@ use serde_json::Value;
 /// About how many characters a token has in code.
 const CHARS: u64 = 3;
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Model {
     /// `openrouter:` and the id there.
     pub id: String,
@@ -17,6 +17,11 @@ pub struct Model {
     /// The provider that runs it, when the user picked one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub through: Option<String>,
+    /// How hard it can be asked to think, on the user's ChatGPT plan, and what it does when nothing is said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usual_effort: Option<String>,
 }
 
 /// A connection's name before the id of a model.
@@ -41,7 +46,7 @@ pub fn openrouter(answer: &Value) -> Vec<Model> {
                 context: m["context_length"].as_u64().unwrap_or(0),
                 read,
                 write,
-                through: None,
+                ..Model::default()
             })
         })
         .collect()

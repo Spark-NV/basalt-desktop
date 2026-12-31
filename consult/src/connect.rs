@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 
 use crate::providers::Via;
 
-/// A model that sends nothing for this long is given up. Thinking sends signs of life.
-const SILENT: Duration = Duration::from_secs(300);
+/// A model that sends nothing for this long is given up. One that thinks hard can be silent for many minutes.
+const SILENT: Duration = Duration::from_secs(1200);
 const ERROR_MAX: usize = 300;
 
 /// Where OpenRouter answers.
@@ -26,6 +26,8 @@ pub struct Ask<'a> {
     pub private: bool,
     /// Who is to run the model, on OpenRouter.
     pub via: Via,
+    /// How hard it is to think, on the ChatGPT plan; None leaves it to the model.
+    pub effort: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -44,6 +46,7 @@ pub fn client() -> Client {
     basalt_common::fetch::install_tls_provider();
     let agent = concat!("basalt-desktop/", env!("CARGO_PKG_VERSION"));
     let b = Client::builder().user_agent(agent).connect_timeout(Duration::from_secs(20)).read_timeout(SILENT);
+    let b = b.tcp_keepalive(Duration::from_secs(60));
     b.redirect(reqwest::redirect::Policy::none()).build().expect("TLS client")
 }
 
@@ -206,8 +209,15 @@ mod tests {
         });
         let base = serve(Router::new().route("/chat/completions", chat)).await;
         let messages = [json!({"role": "user", "content": "why"})];
-        let ask =
-            Ask { model: "a/b", role: "You review.", messages: &messages, write: 50, private, via: Via::Automatic };
+        let ask = Ask {
+            model: "a/b",
+            role: "You review.",
+            messages: &messages,
+            write: 50,
+            private,
+            via: Via::Automatic,
+            effort: None,
+        };
         let r = openrouter(&client(), &base, "secret-key", &ask, |_| {}).await;
         let sent = seen.lock().unwrap().clone();
         (r, sent)

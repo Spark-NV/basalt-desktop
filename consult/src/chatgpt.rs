@@ -354,6 +354,12 @@ fn refused(status: u16, v: &Value) -> String {
     }
 }
 
+/// How hard a model can be asked to think, as the API takes it. The list of models also names some that only OpenAI's
+/// own apps have.
+const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// For a model that does not say which of them it has.
+const EFFORTS_USUAL: [&str; 3] = ["low", "medium", "high"];
+
 /// The models this account may ask. They cost nothing beside the plan.
 pub async fn models(http: &Client, place: &Place, token: &str) -> Result<Vec<Model>, String> {
     let sent = http.get(format!("{}/models", place.api)).bearer_auth(token).timeout(ANSWER).send().await;
@@ -368,7 +374,12 @@ pub async fn models(http: &Client, place: &Place, token: &str) -> Result<Vec<Mod
         let id = m["slug"].as_str()?;
         let name = m["display_name"].as_str().unwrap_or(id);
         let (id, name) = (format!("chatgpt:{id}"), format!("ChatGPT: {name}"));
-        Some(Model { id, name, context: 0, read: 0., write: 0., through: None })
+        let levels = m["supported_reasoning_levels"].as_array().into_iter().flatten();
+        let named: Vec<&str> = levels.filter_map(|l| l["effort"].as_str().or(l.as_str())).collect();
+        let named = if named.is_empty() { EFFORTS_USUAL.to_vec() } else { named };
+        let efforts = named.into_iter().filter(|e| EFFORTS.contains(e)).map(str::to_owned).collect();
+        let usual_effort = m["default_reasoning_level"].as_str().map(str::to_owned);
+        Some(Model { id, name, efforts, usual_effort, ..Model::default() })
     };
     Ok(shown.filter(|m| m["visibility"] == "list").filter_map(model).collect())
 }
@@ -382,8 +393,11 @@ pub async fn ask(
     mut wrote: impl FnMut(usize),
 ) -> Result<Answer, String> {
     // how much it may write cannot be said here
-    let body = json!({"model": ask.model, "instructions": ask.role, "input": ask.messages, "store": false,
+    let mut body = json!({"model": ask.model, "instructions": ask.role, "input": ask.messages, "store": false,
         "stream": true});
+    if let Some(effort) = ask.effort {
+        body["reasoning"] = json!({"effort": effort});
+    }
     let sent = http.post(format!("{}/responses", place.api)).bearer_auth(token).json(&body).send().await;
     let answer = sent.map_err(|e| unreachable(&e))?;
     if !answer.status().is_success() {

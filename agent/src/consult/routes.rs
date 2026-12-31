@@ -26,6 +26,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/a/v1/consult/pick", post(pick))
         .route("/a/v1/consult/providers", post(providers))
         .route("/a/v1/consult/via", post(via))
+        .route("/a/v1/consult/effort", post(effort))
         .route("/a/v1/consult/limits", post(limits))
         .route("/a/v1/consult/role", post(role))
         .route("/a/v1/consult/group", post(group))
@@ -133,6 +134,20 @@ async fn via(State(app): S, Json(b): Json<Choice>) -> R {
         online(&app)?;
     }
     app.consult.set_via(&b.model, b.via).await?;
+    view(&app)
+}
+
+#[derive(Deserialize)]
+struct Effort {
+    model: String,
+    effort: String,
+}
+
+async fn effort(State(app): S, Json(b): Json<Effort>) -> R {
+    if !b.effort.is_empty() {
+        online(&app)?;
+    }
+    app.consult.set_effort(&b.model, &b.effort).await?;
     view(&app)
 }
 

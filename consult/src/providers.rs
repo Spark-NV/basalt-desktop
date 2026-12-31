@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn a_choice_changes_the_request_and_the_price() {
-        let m = Model { id: "m".into(), name: "M".into(), context: 1000, read: 1e-6, write: 3e-6, through: None };
+        let m = Model { id: "m".into(), name: "M".into(), context: 1000, read: 1e-6, write: 3e-6, ..Model::default() };
         assert_eq!(Via::Automatic.apply(&m, &offers()), m);
         assert_eq!(Via::Fastest.apply(&m, &offers()).write, 1e-5, "one that is down does not count");
         let only = Via::Only("dear/fp8/us".into());

@@ -12,11 +12,10 @@ pub const COUNTS: [u64; 5] = [3, 12, 30, 60, 120];
 pub struct CodeBench {
     /// The tool's last overview: suites, models, tests, and what keeps it from running.
     pub view: V,
-    pub suite: usize,
+    /// The ticked suites, each with the languages it is limited to. None of them means all.
+    pub suites: BTreeMap<String, Vec<String>>,
     /// The ticked models, each with the thinking levels it is tested at. None when it has no levels to choose from.
     pub models: BTreeMap<String, Vec<String>>,
-    /// Only these languages; empty means all.
-    pub languages: Vec<String>,
     /// Which exercises are picked: the same number picks the same ones.
     pub set: u64,
     /// A report to open in the browser.
@@ -29,8 +28,18 @@ pub struct CodeBench {
     reading: bool,
 }
 impl CodeBench {
-    pub fn chosen_suite(&self) -> &V {
-        &self.view["suites"][self.suite]
+    /// The ticked suites, in the page's order.
+    pub fn chosen_suites(&self) -> impl Iterator<Item = &V> {
+        list(&self.view["suites"]).iter().filter(|x| self.suites.contains_key(text(&x["id"])))
+    }
+    /// The size of the biggest ticked suite, or of the biggest there is while none is ticked.
+    pub fn most(&self) -> u64 {
+        let size = |x: &V| x["count"].as_u64().unwrap_or_default();
+        self.chosen_suites().map(size).max().or_else(|| list(&self.view["suites"]).iter().map(size).max()).unwrap_or(0)
+    }
+    /// How many exercises a model gets when `count` are asked of each ticked suite, and a suite may hold fewer.
+    pub fn exercises(&self, count: u64) -> u64 {
+        self.chosen_suites().map(|x| count.min(x["count"].as_u64().unwrap_or_default())).sum()
     }
     pub fn sessions(&self) -> &[V] {
         list(&self.view["sessions"])
@@ -55,23 +64,42 @@ impl CodeBench {
         }
         out
     }
-    /// Seconds for `count` exercises on everything picked, going by earlier tests of this suite. None when one of them
-    /// has no such test yet.
+    /// Seconds for `count` exercises of each ticked suite on everything picked, going by earlier tests. None when a
+    /// model has not done one of the suites at that level yet.
     pub fn estimate(&self, count: u64) -> Option<f64> {
-        let suite = text(&self.chosen_suite()["name"]);
         let mut total = 0.;
         for (model, effort) in self.picks() {
-            let runs = self.sessions().iter().filter(|s| s["suite"] == suite).flat_map(|s| list(&s["status"]["runs"]));
-            let (done, seconds) = runs
-                .filter(|r| r["model"] == model && text(&r["effort"]) == effort)
-                .fold((0., 0.), |(n, t), r| (n + number(&r["done"]), t + number(&r["seconds"])));
-            if done < 1. {
-                return None;
+            for suite in self.chosen_suites() {
+                let runs = self.sessions().iter().flat_map(|s| list(&s["status"]["runs"]));
+                let (done, seconds) = runs
+                    .filter(|r| r["suite"] == suite["id"] && r["model"] == model && text(&r["effort"]) == effort)
+                    .fold((0., 0.), |(n, t), r| (n + number(&r["done"]), t + number(&r["seconds"])));
+                if done < 1. {
+                    return None;
+                }
+                total += seconds / done * number(&suite["count"]).min(count as f64);
             }
-            total += seconds / done * count as f64;
         }
         (total > 0.).then_some(total)
     }
+}
+/// A test's runs with those of one model at one level taken together, whichever suite they are of.
+pub fn by_model(runs: &[V]) -> Vec<V> {
+    let mut out: Vec<V> = vec![];
+    for run in runs {
+        let Some(sum) = out.iter_mut().find(|r| r["model"] == run["model"] && r["effort"] == run["effort"]) else {
+            out.push(run.clone());
+            continue;
+        };
+        for key in ["total", "done", "passed", "broke", "seconds"] {
+            sum[key] = json!(number(&sum[key]) + number(&run[key]));
+        }
+        // done only when all are, and at work when one is
+        if sum["state"] == "done" || matches!(text(&run["state"]), "running" | "loading") {
+            sum["state"] = run["state"].clone();
+        }
+    }
+    out
 }
 /// The level a model thinks at when nobody chooses one.
 fn own_level(model: &V) -> Vec<String> {
@@ -98,6 +126,11 @@ impl State {
                     if list(&s.codebench.view["models"]).is_empty() {
                         s.codebench.models =
                             list(&v["models"]).iter().map(|m| (text(&m["id"]).into(), own_level(m))).collect();
+                    }
+                    if s.codebench.view.is_null()
+                        && let Some(first) = list(&v["suites"]).first()
+                    {
+                        s.codebench.suites.insert(text(&first["id"]).into(), vec![]);
                     }
                     s.codebench.view = v;
                 }
@@ -141,12 +174,16 @@ impl State {
             self.codebench.models.remove(id);
         }
     }
-    pub fn bench_suite(&mut self, i: usize) {
-        self.codebench.suite = i;
-        self.codebench.languages.clear();
+    pub fn tick_bench_suite(&mut self, id: &str) {
+        if self.codebench.suites.remove(id).is_none() {
+            self.codebench.suites.insert(id.into(), vec![]);
+        }
     }
-    pub fn bench_language(&mut self, id: Option<&str>) {
-        let picked = &mut self.codebench.languages;
+    /// Add a language to those a ticked suite is limited to, or take it away. None lifts the limit.
+    pub fn bench_language(&mut self, suite: &str, id: Option<&str>) {
+        let all = list(&self.codebench.view["suites"]).iter().find(|x| x["id"] == suite);
+        let all = all.map_or(0, |x| list(&x["languages"]).len());
+        let Some(picked) = self.codebench.suites.get_mut(suite) else { return };
         match id {
             None => picked.clear(),
             Some(id) => match picked.iter().position(|l| l == id) {
@@ -154,14 +191,14 @@ impl State {
                 None => picked.push(id.into()),
             },
         }
-        if picked.len() == list(&self.codebench.view["suites"][self.codebench.suite]["languages"]).len() {
-            self.codebench.languages.clear();
+        if picked.len() == all {
+            picked.clear();
         }
     }
-    /// How many exercises were asked for: the suite's size at most, None when the field holds no such number.
+    /// How many exercises were asked for from each suite: the biggest one's size at most, None when the field holds no
+    /// such number.
     pub fn bench_count(&self) -> Option<u64> {
-        let most = self.codebench.chosen_suite()["count"].as_u64()?;
-        self.field(COUNT).trim().parse().ok().filter(|n| *n > 0).map(|n: u64| n.min(most))
+        self.field(COUNT).trim().parse().ok().filter(|n| *n > 0).map(|n: u64| n.min(self.codebench.most()))
     }
     /// Why a test cannot start, or None.
     pub fn bench_blocked(&self) -> Option<String> {
@@ -169,7 +206,9 @@ impl State {
         let said = |v: &V| v.as_str().map(str::to_owned);
         let away = || said(&b.view["away"]).map(|why| self.bench_engine().map_or(why, str::to_owned));
         said(&b.view["docker"]).or_else(away).or_else(|| {
-            if b.picks().is_empty() {
+            if b.chosen_suites().next().is_none() {
+                Some("Choose at least one test.".into())
+            } else if b.picks().is_empty() {
                 Some("Choose at least one model.".into())
             } else if self.bench_count().is_none() {
                 Some("Enter how many exercises.".into())
@@ -199,22 +238,16 @@ impl State {
     pub fn start_codebench(&mut self) {
         let Some(count) = self.bench_count().filter(|_| self.bench_blocked().is_none()) else { return };
         let b = &self.codebench;
-        let mut args = vec![
-            "start".into(),
-            "--suite".into(),
-            text(&b.chosen_suite()["id"]).to_owned(),
-            "--count".into(),
-            count.to_string(),
-            "--seed".into(),
-            b.set.to_string(),
-        ];
+        let mut args = vec!["start".into(), "--count".into(), count.to_string(), "--seed".into(), b.set.to_string()];
+        for suite in b.chosen_suites() {
+            let id = text(&suite["id"]);
+            let languages = b.suites[id].join(",");
+            args.push("--suite".into());
+            args.push(if languages.is_empty() { id.into() } else { format!("{id}={languages}") });
+        }
         for (id, effort) in b.picks() {
             args.push("--model".into());
             args.push(if effort.is_empty() { id.into() } else { format!("{id}={effort}") });
-        }
-        if !b.languages.is_empty() {
-            args.push("--languages".into());
-            args.push(b.languages.join(","));
         }
         self.codebench_do("Starting the test", json!(args), |_, _| {});
     }
@@ -251,10 +284,13 @@ mod tests {
 
     fn overview(going: bool) -> V {
         json!({"docker":null,"away":null,
-            "suites":[{"id":"poly","name":"Poly","count":225,"languages":["go","rust"]}],
+            "suites":[{"id":"poly","name":"Poly","count":225,"languages":["go","rust"]},
+                {"id":"tiny","name":"Tiny","count":20,"languages":["java"]}],
             "models":[{"id":"A","effort":"high","efforts":["high","low"]},{"id":"B","effort":null,"efforts":[]}],
-            "sessions":[{"id":"t1","suite":"Poly","going":going,"status":{"runs":[
-                {"model":"A","effort":"high","done":2,"seconds":60},{"model":"B","effort":null,"done":0,"seconds":0}]}}]})
+            "sessions":[{"id":"t1","suites":["Poly"],"going":going,"status":{"runs":[
+                {"model":"A","effort":"high","suite":"poly","done":2,"seconds":60},
+                {"model":"A","effort":"high","suite":"tiny","done":1,"seconds":10},
+                {"model":"B","effort":null,"suite":"poly","done":0,"seconds":0}]}}]})
     }
     fn answer(s: &mut State, reply: V) -> V {
         let sent = s.outbox.pop().unwrap();
@@ -274,7 +310,9 @@ mod tests {
         assert_eq!(s.codebench.models.len(), 2, "every model is ticked at first");
         s.tick_bench_model("B");
         s.bench_effort("A", "low");
-        s.bench_language(Some("rust"));
+        assert_eq!(s.codebench.suites.len(), 1, "the first suite is ticked at first");
+        s.tick_bench_suite("tiny");
+        s.bench_language("poly", Some("rust"));
         s.fields.insert(COUNT, "50".into());
         s.codebench.set = 3;
         s.start_codebench();
@@ -285,18 +323,18 @@ mod tests {
             args,
             json!([
                 "start",
-                "--suite",
-                "poly",
                 "--count",
                 "50",
                 "--seed",
                 "3",
+                "--suite",
+                "poly=rust",
+                "--suite",
+                "tiny",
                 "--model",
                 "A=high",
                 "--model",
-                "A=low",
-                "--languages",
-                "rust"
+                "A=low"
             ])
         );
         assert_eq!(s.outbox.pop().unwrap()["args"], json!(["overview"]), "the page shows the test at once");
@@ -307,8 +345,10 @@ mod tests {
         s.tick_bench_model("A");
         s.tick_bench_model("B");
         assert_eq!(s.codebench.picks(), [("A", "high"), ("B", "")], "a ticked model starts at its own level");
-        s.bench_language(Some("go"));
-        assert!(s.codebench.languages.is_empty(), "all of them is no filter");
+        s.bench_language("poly", Some("go"));
+        assert!(s.codebench.suites["poly"].is_empty(), "all of them is no filter");
+        s.bench_language("elsewhere", Some("go"));
+        assert_eq!(s.codebench.suites.len(), 2, "a suite that is not ticked has no languages");
     }
     #[test]
     fn a_start_that_cannot_work_says_why() {
@@ -322,6 +362,8 @@ mod tests {
         assert_eq!(s.bench_count(), Some(225));
         s.codebench.models.clear();
         assert!(s.bench_blocked().unwrap().contains("model"));
+        s.tick_bench_suite("poly");
+        assert!(s.bench_blocked().unwrap().contains("test"));
         s.codebench.view["away"] = json!("Basalt's engine is not running.");
         assert!(s.bench_blocked().unwrap().contains("not running"));
         s.start_codebench();
@@ -349,10 +391,27 @@ mod tests {
         assert_eq!(s.codebench.estimate(10), None, "nothing is known of B");
         s.tick_bench_model("B");
         assert_eq!(s.codebench.estimate(10), Some(300.));
+        s.tick_bench_suite("tiny");
+        assert_eq!(s.codebench.estimate(10), Some(400.));
+        assert_eq!((s.codebench.exercises(30), s.codebench.estimate(30)), (50, Some(1100.)), "Tiny holds only 20");
+        s.tick_bench_suite("tiny");
         s.bench_effort("A", "low");
         assert_eq!(s.codebench.estimate(10), None, "another thinking level takes another time");
         s.bench_effort("A", "low");
         assert_eq!(s.codebench.estimate(10), Some(300.));
+    }
+    #[test]
+    fn the_runs_of_a_model_add_up_over_the_suites() {
+        let run = |suite: &str, state: &str, done: u64| json!({"model":"A","effort":"low","suite":suite,"state":state,"total":3,"done":done,"passed":done,"broke":0,"seconds":9});
+        let state = |x, y| by_model(&[run("poly", x, 3), run("tiny", y, 1)]).remove(0);
+        let sum = state("done", "running");
+        assert_eq!((number(&sum["total"]), number(&sum["done"]), number(&sum["seconds"])), (6., 4., 18.));
+        assert_eq!(sum["state"], "running");
+        assert_eq!(state("done", "waiting")["state"], "waiting");
+        assert_eq!(state("running", "waiting")["state"], "running");
+        assert_eq!(state("done", "done")["state"], "done");
+        let other = json!({"model":"A","effort":"high"});
+        assert_eq!(by_model(&[run("poly", "done", 3), other]).len(), 2, "each level stands for itself");
     }
     #[test]
     fn deleting_asks_first_and_errors_are_shown() {

@@ -1,4 +1,5 @@
-"""Runs a session: each chosen model, one after another, over the same exercises, every one saved as it finishes."""
+"""Runs a session: each chosen model, one after another, over the same exercises of every chosen suite, each saved as
+it finishes."""
 import datetime
 import json
 import os
@@ -17,12 +18,22 @@ class Stopped(Exception):
     pass
 
 
-def new_session(suite, count, entries, languages=None, seed=1, tries=None, name=""):
-    """`entries` is [{"model": ..., "effort": ... or None}]; the same model may be in it once for each effort.
-    With no effort it is the model's own, noted by name: that default can change between two tests."""
-    s = suites.get(suite)
-    if not s.fetched():
-        raise RuntimeError("This suite is not set up yet.")
+def new_session(chosen, count, entries, seed=1, name=""):
+    """`chosen` is [(suite, its languages or None)], and `count` exercises are picked from each. `entries` is
+    [{"model": ..., "effort": ... or None}]; the same model may be in it once for each effort. With no effort it is the
+    model's own, noted by name: that default can change between two tests."""
+    picked, infos = [], []
+    for suite, languages in dict(chosen).items():
+        s = suites.get(suite)
+        if not s.fetched():
+            raise RuntimeError(f"{s.info['name']} is not set up yet.")
+        tasks = pick.pick(s.tasks(), count, languages, seed)
+        if not tasks:
+            raise ValueError(f"No exercises of {s.info['name']} match.")
+        picked += [{**t, "suite": suite} for t in tasks]
+        infos.append({**s.info})
+    if not infos:
+        raise ValueError("Choose at least one suite.")
     known = {m["id"]: m for m in basalt.models()}
     runs = []
     for e in entries:
@@ -32,25 +43,22 @@ def new_session(suite, count, entries, languages=None, seed=1, tries=None, name=
         effort = e.get("effort") or m["effort"]
         if e.get("effort") and effort not in m["efforts"]:
             raise ValueError(f"{m['id']} thinks at these levels: {', '.join(m['efforts']) or 'none'}")
-        key = store.slug(m["id"] + (f"-{effort}" if effort else ""))
-        if key in [r["key"] for r in runs]:
-            continue
-        runs.append({"key": key, "model": m["id"], "effort": effort, "about": m})
+        for suite in infos:
+            key = store.slug("-".join(filter(None, (m["id"], effort, suite["id"]))))
+            if key not in [r["key"] for r in runs]:
+                runs.append({"key": key, "model": m["id"], "effort": effort, "about": m, "suite": suite["id"],
+                             "count": sum(t["suite"] == suite["id"] for t in picked)})
     if not runs:
         raise ValueError("Choose at least one model.")
-    # A model's levels follow each other, so that it is loaded once.
+    # A model's levels and suites follow each other, so that it is loaded once.
     order = [r["model"] for r in runs]
     runs.sort(key=lambda r: order.index(r["model"]))
-    tasks = pick.pick(s.tasks(), count, languages, seed)
-    if not tasks:
-        raise ValueError("No exercises match.")
     now = datetime.datetime.now()
     session = store.Session(now.strftime("%Y-%m-%d-%H%M%S"))
     session.save({
-        "id": session.id, "name": name, "suite": {**s.info}, "created": now.isoformat(timespec="seconds"),
-        "count": len(tasks), "seed": seed, "languages": sorted({t["language"] for t in tasks}),
-        "tries": tries or s.info["tries"], "runs": runs, "hardware": basalt.hardware()})
-    store.write(session.dir / "tasks.json", tasks)
+        "id": session.id, "name": name, "suites": infos, "created": now.isoformat(timespec="seconds"),
+        "count": len(picked), "seed": seed, "runs": runs, "hardware": basalt.hardware()})
+    store.write(session.dir / "tasks.json", picked)
     return session
 
 
@@ -61,7 +69,8 @@ class Progress:
         self.session, self.lock, self.bridge = session, threading.RLock(), None
         self.data = {"id": session.id, "state": "starting", "pid": os.getpid(), "started": time.time(),
                      "total": info["count"], "message": "Getting ready", "task": None, "run": None,
-                     "runs": [{"key": r["key"], "model": r["model"], "effort": store.level(r), "state": "waiting",
+                     "runs": [{"key": r["key"], "model": r["model"], "effort": store.level(r), "suite": r["suite"],
+                               "total": r["count"], "state": "waiting",
                                "done": 0, "passed": 0, "first": 0, "broke": 0, "seconds": 0} for r in info["runs"]]}
         self.over = threading.Event()
         threading.Thread(target=self._beat, daemon=True).start()
@@ -119,8 +128,7 @@ def tally(results):
 def run_session(session):
     """Run what is not done yet. Safe to call again after a stop: finished exercises are kept."""
     info = session.info
-    suite = suites.get(info["suite"]["id"])
-    tasks = {t["id"]: t for t in store.read(session.dir / "tasks.json")}
+    chosen = {s["id"]: suites.get(s["id"]) for s in info["suites"]}
     progress = Progress(session, info)
 
     def stop(*_):
@@ -132,13 +140,14 @@ def run_session(session):
         why = box.trouble()
         if why:
             raise RuntimeError(why)
-        if suite.ready():
-            suite.install(lambda m: progress.set(message=m))
+        for suite in chosen.values():
+            if suite.ready():
+                suite.install(lambda m: progress.set(message=m))
         for run in info["runs"]:
             progress.run(run["key"], **tally(session.results(run["key"])))
         progress.set(state="running")
         for run in info["runs"]:
-            one_model(session, info, suite, tasks, run, progress)
+            one_run(session, info, chosen[run["suite"]], run, progress)
         progress.set(message="Writing the report")
         file = report.write(session)
         progress.end(state="done", message="Finished", report=str(file), ended=time.time())
@@ -147,14 +156,15 @@ def run_session(session):
         file = report.write(session) if any(session.results(r["key"]) for r in info["runs"]) else None
         progress.end(state="stopped", message="Stopped", report=file and str(file), ended=time.time())
     except Exception as e:
-        progress.end(state="failed", message=str(e) or type(e).__name__, ended=time.time())
+        progress.end(state="failed", message=str(e) or type(e).__suite_, ended=time.time())
         raise
     finally:
         session.wipe_work()
 
 
-def one_model(session, info, suite, tasks, run, progress):
+def one_run(session, info, suite, run, progress):
     key = run["key"]
+    tasks = {t["id"]: t for t in session.tasks(run["suite"])}
     # An exercise the tools broke on says nothing about the model: it gets another go.
     finished = {r["id"] for r in session.results(key) if not r.get("broke")}
     todo = [t for t in tasks.values() if t["id"] not in finished]
@@ -174,11 +184,13 @@ def one_model(session, info, suite, tasks, run, progress):
     out.mkdir(parents=True)
     suite.stage([t["id"] for t in todo], work / "exercises")
     store.write(work / "job.json", {
-        "model": run["model"], "effort": store.level(run), "tries": info["tries"], "context": run["about"]["context"],
+        "model": run["model"], "effort": store.level(run), "tries": suite.info["tries"],
+        "context": run["about"]["context"],
         "tasks": [{"id": t["id"], "language": t["language"]} for t in todo]})
     store.write(work / "settings.json", suite.model_settings(run))
     progress.run(key, state="running")
-    progress.set(message=f"Testing {run['model']}" + (f" ({level})" if (level := store.level(run)) else ""))
+    level = store.level(run)
+    progress.set(message=f"Testing {run['model']}{f' ({level})' if level else ''} on {suite.info['name']}")
     name = "basalt-codebench-" + store.slug(session.id)
     # A socket's path must be short, whatever the data folder is called.
     with tempfile.TemporaryDirectory(prefix="codebench-") as short, \

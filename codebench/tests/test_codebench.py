@@ -46,7 +46,7 @@ def solved(first_code, second_code, output=GO_WRONG):
 
 
 class Home(unittest.TestCase):
-    """A data folder of its own."""
+    """A data folder of its own. Its session is one from before a test could have several suites."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -321,6 +321,19 @@ class Reports(Home):
             s.save(info)
         self.assertEqual([r["effort"] for r in report.gather([named, older])[0]["runs"]], ["low", "high"])
 
+    def test_suites_of_one_test_stay_apart_even_where_exercises_share_a_name(self):
+        s = self.session()
+        info = s.info
+        info["suites"].append({**info["suites"][0], "id": "tiny", "name": "Tiny"})
+        info["runs"].append({**info["runs"][0], "key": "m2", "suite": "tiny"})
+        s.save(info)
+        task = store.read(s.dir / "tasks.json")[0]
+        store.write(s.dir / "tasks.json", [{**task, "suite": "poly"}, {**task, "suite": "tiny"}])
+        store.write(s.result_file("m2", "go/a"), {**store.read(s.result_file("m", "go/a")), "seconds": 77})
+        data = report.gather([s])[0]
+        self.assertEqual((len(data["runs"]), [t["suite"] for t in data["tasks"]]), (1, ["poly", "tiny"]))
+        self.assertEqual([(r["task"], r["seconds"]) for r in data["results"]], [(0, 8), (1, 77)])
+
     def test_readings_of_two_tests_follow_each_other(self):
         self.assertEqual(report.after([[5, 1], [6, 1]], [[90, 2], [92, 3]]), [[5, 1], [6, 1], [7, 2], [9, 3]])
 
@@ -351,22 +364,28 @@ class Commands(Home):
         self.assertIn("no test called", self.run_json("delete", "t1")["error"])
 
     def test_a_model_can_be_named_with_its_thinking_level(self):
-        self.assertEqual(cli.entries(["A=low", "B"]), [{"model": "A", "effort": "low"}, {"model": "B"}])
+        self.assertEqual(cli.entries(["A=low", "B"]), [{"model": "A", "effort": "low"}, {"model": "B", "effort": None}])
         self.assertEqual(cli.entries(["A=high,low"]), [{"model": "A", "effort": e} for e in ("high", "low")])
 
     def test_every_level_of_a_model_is_a_run_of_its_own(self):
-        class Suite:
-            info = {"id": "poly", "tries": 2}
-            fetched = staticmethod(lambda: True)
-            tasks = staticmethod(lambda: [{"id": "go/a", "language": "go"}])
+        found = {name: mock.Mock(info={"id": name, "name": name, "tries": 2}) for name in ("poly", "tiny")}
+        found["poly"].tasks.return_value = [{"id": f"{l}/{i}", "language": l} for l in ("go", "rust") for i in range(9)]
+        found["tiny"].tasks.return_value = [{"id": f"go/{i}", "language": "go"} for i in range(2)]
         models = [{"id": "A", "efforts": ["high", "low"], "effort": "high"}, {"id": "B", "efforts": [], "effort": None}]
         asked = cli.entries(["A=low", "B", "A", "A=high"])
-        with mock.patch.object(suites, "get", lambda _: Suite), mock.patch.object(basalt, "models", lambda: models), \
+        with mock.patch.object(suites, "get", found.get), mock.patch.object(basalt, "models", lambda: models), \
                 mock.patch.object(basalt, "hardware", dict):
-            runs = engine.new_session("poly", 1, asked).info["runs"]
-            self.assertEqual([(r["key"], r["effort"]) for r in runs], [("A-low", "low"), ("A-high", "high"), ("B", None)])
+            runs = engine.new_session([("poly", None)], 1, asked).info["runs"]
+            self.assertEqual([(r["key"], r["effort"]) for r in runs],
+                             [("A-low-poly", "low"), ("A-high-poly", "high"), ("B-poly", None)])
+            many = engine.new_session([cli.options("poly=rust"), cli.options("tiny")], 5, asked)
+            self.assertEqual([(r["key"], r["count"]) for r in many.info["runs"]], [
+                ("A-low-poly", 5), ("A-low-tiny", 2), ("A-high-poly", 5), ("A-high-tiny", 2), ("B-poly", 5),
+                ("B-tiny", 2)], "a model does every suite before the next is loaded")
+            self.assertEqual({t["language"] for t in many.tasks("poly")}, {"rust"}, "each suite has its own languages")
+            self.assertEqual((len(many.tasks("tiny")), many.info["count"]), (2, 7))
             with self.assertRaisesRegex(ValueError, "high, low"):
-                engine.new_session("poly", 1, [{"model": "A", "effort": "max"}])
+                engine.new_session([("poly", None)], 1, [{"model": "A", "effort": "max"}])
 
     def test_a_closed_basalt_is_said_plainly(self):
         (self.home / "basalt_config.json").write_text('{"server": {"port": 9}}')

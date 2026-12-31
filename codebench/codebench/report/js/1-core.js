@@ -130,6 +130,8 @@ async function unpack(id) {
   return JSON.parse(await new Response(stream).text());
 }
 
+D.runs.forEach(r => { r.suites = new Set(D.results.filter(x => x.run === r.i).map(x => x.T.suite)); });
+
 // ---- what is chosen
 const START = { view: "summary", runs: [], languages: [], outcomes: [], reasons: [], suites: [], levels: [], topics: [], shared: false, find: "" };
 const state = structuredClone(START);
@@ -151,7 +153,7 @@ function writeAddress() {
   try { history.replaceState(null, "", q.toString() ? "#" + q : location.pathname + location.search); } catch { /* a page without an address */ }
 }
 const chosen = (k, v) => !state[k].length || state[k].includes(v);
-const shownRuns = () => D.runs.filter(r => chosen("runs", r.i) && chosen("suites", r.suite));
+const shownRuns = () => D.runs.filter(r => chosen("runs", r.i) && (!state.suites.length || state.suites.some(k => r.suites.has(k))));
 /** Whether every shown run took this exercise. */
 const common = t => shownRuns().every(r => cell[`${r.i}-${t.i}`]);
 function shownTasks() {

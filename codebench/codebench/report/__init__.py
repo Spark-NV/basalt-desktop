@@ -63,18 +63,21 @@ def gather(sessions):
     texts, at, runs, found = {}, {}, {}, {}
     for session in sorted(sessions, key=lambda s: s.id):
         info = session.info
-        suite = info["suite"]
-        data["suites"][suite["id"]] = suite
-        data["sessions"].append({k: info.get(k) for k in (
-            "id", "name", "created", "count", "seed", "languages", "tries", "hardware")} | {"suite": suite["id"]})
-        for t in json.loads((session.dir / "tasks.json").read_text()):
-            tid = f"{suite['id']}:{t['id']}"
-            if tid not in at:
-                at[tid] = len(data["tasks"])
-                data["tasks"].append({
-                    "id": t["id"], "suite": suite["id"], "title": t["title"], "language": t["language"],
-                    "blurb": t.get("blurb", ""), "level": t.get("level"), "topic": t.get("topic")})
-                texts[f"t{at[tid]}"] = packed({k: t.get(k) for k in ("instructions", "tests", "official")})
+        suites = {s["id"]: s for s in info["suites"]}
+        data["suites"].update(suites)
+        parts = []
+        for suite in suites:
+            tasks = session.tasks(suite)
+            parts.append({"suite": suite, "count": len(tasks), "languages": sorted({t["language"] for t in tasks})})
+            for t in tasks:
+                if (suite, t["id"]) not in at:
+                    at[suite, t["id"]] = n = len(data["tasks"])
+                    data["tasks"].append({
+                        "id": t["id"], "suite": suite, "title": t["title"], "language": t["language"],
+                        "blurb": t.get("blurb", ""), "level": t.get("level"), "topic": t.get("topic")})
+                    texts[f"t{n}"] = packed({k: t.get(k) for k in ("instructions", "tests", "official")})
+        data["sessions"].append(
+            {k: info.get(k) for k in ("id", "name", "created", "count", "seed", "hardware")} | {"parts": parts})
         for run in info["runs"]:
             results = session.results(run["key"])
             if not results:
@@ -87,11 +90,11 @@ def gather(sessions):
             for r in results:
                 # judged anew, so that better rules also serve older tests
                 analyze.judge(r["tries"], r["language"], r["before"])
-                task = at[f"{suite['id']}:{r['id']}"]
+                task = at[run["suite"], r["id"]]
                 if r.get("broke") and not found.get((n, task), r).get("broke"):
                     continue
                 found[n, task] = row(r, n, task, samples)
-                texts[f"r{n}-{task}"] = packed(details(r, suite.get("follow_ups", [])))
+                texts[f"r{n}-{task}"] = packed(details(r, suites[run["suite"]].get("follow_ups", [])))
     data["runs"] = [{**run, "samples": thin(run["samples"])} for _, run in runs.values()]
     data["results"] = list(found.values())
     return data, texts

@@ -1,7 +1,7 @@
-"""Where everything lives on disk. A session is one test of one or more models on one set of exercises.
+"""Where everything lives on disk. A session takes one or more models through one or more suites.
 
     <home>/suites/<suite>/                 what a suite downloaded
-    <home>/sessions/<id>/session.json      what was asked: suite, exercises, models
+    <home>/sessions/<id>/session.json      what was asked: suites, models, and a run for each pair
     <home>/sessions/<id>/status.json       how far it is, for whoever watches
     <home>/sessions/<id>/results/<run>/    one file per finished exercise
     <home>/sessions/<id>/samples/<run>.csv graphics card readings
@@ -52,7 +52,18 @@ class Session:
 
     @property
     def info(self):
-        return read(self.dir / "session.json", {})
+        """A session from before there could be several suites names its only one once, for all its runs."""
+        info = read(self.dir / "session.json", {})
+        if "suite" in info:
+            only = info.pop("suite")
+            info["suites"] = [only]
+            for run in info["runs"]:
+                run.update(suite=only["id"], count=info["count"])
+        return info
+
+    def tasks(self, suite):
+        """The exercises picked from one suite."""
+        return [t for t in read(self.dir / "tasks.json") if t.get("suite", suite) == suite]
 
     def save(self, info):
         write(self.dir / "session.json", info, indent=1)

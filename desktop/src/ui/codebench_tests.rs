@@ -3,16 +3,17 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, size};
 
 fn overview(running: bool) -> V {
     let runs = json!([
-        {"model":"Alpha","effort":"high","state":"done","done":3,"passed":2,"broke":0,"seconds":70},
-        {"model":"Beta","effort":"low","state":"running","done":1,"passed":1,"broke":0,"seconds":20}]);
+        {"model":"Alpha","effort":"high","suite":"poly","total":3,"state":"done","done":3,"passed":2,"broke":0,"seconds":70},
+        {"model":"Beta","effort":"low","suite":"poly","total":3,"state":"running","done":1,"passed":1,"broke":0,"seconds":20}]);
     let test = |id: &str, state: &str, going: bool| {
-        json!({"id":id,"name":"","created":"2026-01-02T03:04:05","count":3,"suite":"Poly","state":state,"going":going,
+        json!({"id":id,"name":"","created":"2026-01-02T03:04:05","count":3,"suites":["Poly","Tiny"],"state":state,"going":going,
             "status":{"total":3,"message":"Testing Beta","task":"go/forth","task_try":1,"runs":runs,
                 "live":{"seconds":4,"tokens":120,"writing":false},"away":null}})
     };
     json!({"docker":null,"away":null,"languages":{"go":"Go","rust":"Rust"},
         "suites":[{"id":"poly","name":"Poly","about":"Exercises.","count":225,"difficulty_word":"Hard","ready":true,
-            "languages":["go","rust"]}],
+            "languages":["go","rust"]},{"id":"tiny","name":"Tiny","about":"Few.","count":20,"ready":true,
+            "languages":["java"]}],
         "models":[{"id":"Alpha","bytes":5e9,"effort":"high","efforts":["high","low"]},
             {"id":"Beta","bytes":0,"effort":null,"efforts":[]}],
         "sessions":[test("t2", if running { "running" } else { "stopped" }, running), test("t1", "done", false)]})
@@ -23,6 +24,7 @@ fn page(cx: &mut TestAppContext, running: bool) -> (Entity<Desktop>, &mut Visual
     cx.update(|w, app| {
         view.update(app, |ui, cx| {
             ui.s.codebench.view = overview(running);
+            ui.s.tick_bench_suite("poly");
             ui.s.tick_bench_model("Alpha");
             ui.sync(w, cx)
         })
@@ -38,9 +40,13 @@ fn press(cx: &mut VisualTestContext, id: &str) {
 #[gpui::test]
 fn the_form_starts_what_it_shows(cx: &mut TestAppContext) {
     let (view, cx) = page(cx, false);
-    for id in ["bench-effort-Alpha-low", "bench-model-Beta", "bench-language-rust", "bench-count-30", "bench-set-2"] {
+    for id in ["bench-effort-Alpha-low", "bench-model-Beta", "bench-count-30", "bench-set-2"] {
         press(cx, id);
     }
+    press(cx, "bench-language-poly-rust");
+    press(cx, "bench-suite-tiny");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("bench-language-tiny-java").is_none(), "one language is no choice");
     cx.update(|_, app| assert_eq!(view.read(app).s.bench_count(), Some(30)));
     press(cx, "bench-start");
     cx.update(|_, app| {
@@ -49,20 +55,20 @@ fn the_form_starts_what_it_shows(cx: &mut TestAppContext) {
             *sent,
             json!([
                 "start",
-                "--suite",
-                "poly",
                 "--count",
                 "30",
                 "--seed",
                 "2",
+                "--suite",
+                "poly=rust",
+                "--suite",
+                "tiny",
                 "--model",
                 "Alpha=high",
                 "--model",
                 "Alpha=low",
                 "--model",
-                "Beta",
-                "--languages",
-                "rust"
+                "Beta"
             ])
         );
     });

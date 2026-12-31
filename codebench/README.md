@@ -6,16 +6,17 @@ desktop app shows it as the Code Bench page; everything it does also works from 
 ```bash
 PYTHONPATH=codebench python3 -m codebench overview
 PYTHONPATH=codebench python3 -m codebench start --count 12 --model all
-PYTHONPATH=codebench python3 -m codebench start --count 50 --model NAME=high,low --model OTHER --languages go,rust
+PYTHONPATH=codebench python3 -m codebench start --count 15 --suite quixbugs --suite aider_polyglot=go,rust \
+  --model NAME=high,low --model OTHER
 ```
 
 It needs Linux, Python 3.11, Docker and a running Basalt engine, and no Python packages.
 
 ## How a test works
 
-1. `pick.py` picks the exercises, evenly over the languages. The same question set (`--seed`) and count give the same
+1. `pick.py` picks the exercises, `--count` of each suite, evenly over its languages. The same question set (`--seed`) and count give the same
    exercises, and a bigger count only adds to a smaller one, so later tests can be compared with earlier ones.
-2. `engine.py` loads one model after the other and runs its exercises in a Docker container. It is a process of its
+2. `engine.py` loads one model after the other and runs its exercises, suite by suite, in a Docker container. It is a process of its
    own: it goes on when Basalt's window closes, and `resume` finishes a test that was stopped.
 3. The container has no network, no privileges, a memory limit, and neither Basalt's key nor the official answers.
    Its one way out is a socket (`bridge.py`) that passes on chat requests for the model under test and nothing else.

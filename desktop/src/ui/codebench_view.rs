@@ -4,7 +4,7 @@ use super::{
     shell::*,
     *,
 };
-use basalt_desktop::codebench::{COUNT, COUNTS};
+use basalt_desktop::codebench::{COUNT, COUNTS, by_model};
 
 const INK: u32 = 0xe9eaec;
 const DIM: u32 = 0x84878e;
@@ -139,7 +139,6 @@ impl Desktop {
     fn running_test(&self, test: &V, cx: &Cx) -> Div {
         let b = &self.s.codebench;
         let status = &test["status"];
-        let total = number(&status["total"]).max(1.);
         let live = &status["live"];
         let mut now = match text(&status["task"]) {
             "" => String::new(),
@@ -160,8 +159,10 @@ impl Desktop {
                 },
             ),
         ];
-        for run in list(&status["runs"]) {
+        let parts = list(&status["runs"]);
+        for run in &by_model(parts) {
             let done = number(&run["done"]);
+            let total = number(&run["total"]).max(1.);
             let name = run_name(run);
             let (word, color) = match text(&run["state"]) {
                 "done" => ("Done", GREEN),
@@ -184,7 +185,8 @@ impl Desktop {
                             .child(label(format!("{done} / {total}"), 13., INK).flex_none())
                             .child(label(word, 13., color).w(px(56.)).flex_none().text_right()),
                     )
-                    .child(meter(done / total, ACCENT)),
+                    .child(meter(done / total, ACCENT))
+                    .children(self.by_suite(run, parts).map(|s| label(s, 13., DIM).line_height(px(20.)))),
             );
         }
         let note =
@@ -196,12 +198,27 @@ impl Desktop {
             .child(label(note, 13., DIM))
     }
 
+    /// How a model did in each suite so far, when a test has several.
+    fn by_suite(&self, run: &V, parts: &[V]) -> Option<String> {
+        let suites = list(&self.s.codebench.view["suites"]);
+        let own = parts.iter().filter(|p| p["model"] == run["model"] && p["effort"] == run["effort"]);
+        let told = own.map(|p| {
+            let name = suites.iter().find(|x| x["id"] == p["suite"]).map_or(text(&p["suite"]), |x| text(&x["name"]));
+            match score(p).as_str() {
+                "" => format!("{name}: waiting"),
+                score => format!("{name}: {score}"),
+            }
+        });
+        let told = told.collect::<Vec<_>>();
+        (told.len() > 1).then(|| told.join(" · "))
+    }
+
     fn new_test(&self, narrow: bool, cx: &Cx) -> Div {
         let s = &self.s;
         let b = &s.codebench;
         let suites = list(&b.view["suites"]);
-        let suite = b.chosen_suite();
-        let suite_rows = suites.iter().enumerate().map(|(i, x)| {
+        let suite_rows = suites.iter().map(|x| {
+            let id = text(&x["id"]).to_owned();
             let languages = list(&x["languages"]).len() as u64;
             let size = [
                 text(&x["difficulty_word"]).to_owned(),
@@ -218,12 +235,20 @@ impl Desktop {
                 let first = format!("The first start sets this up: {}, once.", text(&x["download"]));
                 words = words.child(label(first, 13., WARN).line_height(px(20.)));
             }
-            let face = row().flex_1().min_w_0().gap(px(12.)).child(tick(i == b.suite)).child(words);
-            line_card().child(press(cx, format!("bench-suite-{i}"), face, move |s| s.bench_suite(i)).flex_1().min_w_0())
+            let picked = b.suites.get(&id);
+            let face = row().flex_1().min_w_0().gap(px(12.)).child(tick(picked.is_some())).child(words);
+            let key = id.clone();
+            let pick = press(cx, format!("bench-suite-{id}"), face, move |s| s.tick_bench_suite(&key)).min_w_0();
+            line_card()
+                .flex_col()
+                .items_stretch()
+                .gap(px(8.))
+                .child(pick)
+                .children(picked.filter(|_| languages > 1).map(|picked| self.language_choice(x, picked, cx)))
         });
         let models = list(&b.view["models"]).iter().map(|m| self.model_choice(m, narrow, cx));
         let count = s.bench_count();
-        let most = suite["count"].as_u64().unwrap_or_default();
+        let most = b.most();
         let counts = COUNTS.into_iter().filter(|n| *n < most).chain([most]).map(|n| {
             let title = if n == most { "All".to_owned() } else { n.to_string() };
             choice(cx, format!("bench-count-{n}"), title, count == Some(n), move |s| {
@@ -231,19 +256,10 @@ impl Desktop {
             })
         });
         let counts = row().children(counts).child(number_field(self.inputs[COUNT].clone(), 58., HOVER));
-        let picked = &b.languages;
-        let languages = list(&suite["languages"]).iter().map(|l| {
-            let id = text(l).to_owned();
-            let name = b.view["languages"][&id].as_str().unwrap_or(&id).to_owned();
-            choice(cx, format!("bench-language-{id}"), name, picked.contains(&id), move |s| s.bench_language(Some(&id)))
-        });
-        let every =
-            choice(cx, "bench-language-all".into(), "All".into(), picked.is_empty(), |s| s.bench_language(None));
         let sets = (1..=5)
             .map(|n| choice(cx, format!("bench-set-{n}"), n.to_string(), b.set == n, move |s| s.codebench.set = n));
         let settings = vec![
-            setting("Exercises", "For each model and level, spread evenly over the languages.".into(), narrow, counts),
-            setting("Languages", "Pick one or more.".into(), narrow, row().child(every).children(languages)),
+            setting("Exercises", "From each test, spread evenly over its languages.".into(), narrow, counts),
             setting(
                 "Question set",
                 "The same set asks the same questions, so later tests compare.".into(),
@@ -253,7 +269,8 @@ impl Desktop {
         ];
         col()
             .gap(px(12.))
-            .child(section_title("Which test"))
+            .child(section_title("Which tests"))
+            .child(label("Tick as many as you like. Each has its own languages.", 13., SOFT).mt(px(-6.)))
             .child(card_rows(suite_rows.collect()))
             .child(section_title("Which models").mt(px(10.)))
             .child(label("Pick several thinking levels to compare a model with itself.", 13., SOFT).mt(px(-6.)))
@@ -261,6 +278,22 @@ impl Desktop {
             .child(section_title("How much").mt(px(10.)))
             .child(card_rows(settings).rounded_b(px(0.)))
             .child(self.start_row(cx).mt(px(-12.)))
+    }
+
+    fn language_choice(&self, suite: &V, picked: &[String], cx: &Cx) -> Div {
+        let id = text(&suite["id"]);
+        let languages = list(&suite["languages"]).iter().map(|l| {
+            let (suite, l) = (id.to_owned(), text(l).to_owned());
+            let name = self.s.codebench.view["languages"][&l].as_str().unwrap_or(&l).to_owned();
+            let on = picked.contains(&l);
+            choice(cx, format!("bench-language-{id}-{l}"), name, on, move |s| s.bench_language(&suite, Some(&l)))
+        });
+        let key = id.to_owned();
+        let every = choice(cx, format!("bench-language-{id}-all"), "All".into(), picked.is_empty(), move |s| {
+            s.bench_language(&key, None)
+        });
+        let name = label("Languages", 13., DIM).mr(px(6.));
+        row().flex_wrap().pl(px(30.)).gap(px(2.)).child(name).child(every).children(languages)
     }
 
     fn model_choice(&self, m: &V, narrow: bool, cx: &Cx) -> Div {
@@ -308,7 +341,12 @@ impl Desktop {
         if runs > models {
             plan += &format!(" at {} in all", plural(runs, "thinking level"));
         }
-        plan += &format!(", {} each, one after the other.", plural(count, "exercise"));
+        plan += &format!(", {} each", plural(b.exercises(count), "exercise"));
+        let suites = b.chosen_suites().count() as u64;
+        if suites > 1 {
+            plan += &format!(" from {}", plural(suites, "test"));
+        }
+        plan += ", one after the other.";
         if let Some(seconds) = b.estimate(count) {
             plan += &format!(" About {}, going by earlier tests.", duration(seconds));
         }
@@ -346,14 +384,14 @@ impl Desktop {
     fn earlier_test(&self, t: &V, busy: bool, narrow: bool, cx: &Cx) -> Div {
         let b = &self.s.codebench;
         let id = text(&t["id"]).to_owned();
-        let runs = list(&t["status"]["runs"]);
+        let runs = by_model(list(&t["status"]["runs"]));
         let scores = runs.iter().map(|r| match score(r).as_str() {
             "" => format!("{}: no result", run_name(r)),
             score => format!("{}: {score}", run_name(r)),
         });
         let name = match text(&t["name"]) {
-            "" => text(&t["suite"]),
-            name => name,
+            "" => list(&t["suites"]).iter().map(text).collect::<Vec<_>>().join(", "),
+            name => name.to_owned(),
         };
         let (state, color) = match text(&t["state"]) {
             "done" => ("Finished", GREEN),
@@ -368,7 +406,7 @@ impl Desktop {
             .child(
                 row()
                     .gap(px(10.))
-                    .child(line_name(name.to_owned()))
+                    .child(line_name(name))
                     .child(label(state, 13., color).flex_none())
                     .child(line_detail(format!("{when} · {}", plural(number(&t["count"]) as u64, "exercise")))),
             )

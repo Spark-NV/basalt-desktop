@@ -235,13 +235,14 @@ pub fn run<'a>(ctx: &'a Arc<Ctx>, turns: &'a Arc<Turns>, agent: Option<&'a Agent
             if let (Some(a), true) = (agent, last) {
                 sent.push(json!({"role": "system", "content": a.last_round}));
             }
+            let changed = crate::plugins::context(ctx, turns, m, agent, &mut sent).await;
             let (mut calls, mut error, mut ended) = (vec![], None, None);
             // only the chat's own reply can be cut short, not a subagent's
             let cut = CancellationToken::new();
             if main {
                 *ctx.cut.lock().unwrap() = Some(cut.clone());
             }
-            let reply = stream(ctx, turns, m, agent.filter(|_| !last), sent, &cut).await;
+            let reply = stream(ctx, turns, m, changed.as_ref().or(agent).filter(|_| !last), sent, &cut).await;
             if main {
                 *ctx.cut.lock().unwrap() = None;
             }
@@ -380,7 +381,8 @@ async fn call_tools(
             .collect();
         turns.flush();
         let results = futures_util::future::join_all(batch.iter().map(|&(c, t)| async move {
-            let out = crate::tools::exec(ctx, agent, c, turns, t, max).await.unwrap_or_else(|e| format!("Error: {e}"));
+            let out =
+                crate::plugins::call(ctx, agent, c, turns, t, max).await.unwrap_or_else(|e| format!("Error: {e}"));
             turns.edit(t, |x| x["content"] = json!(out));
             turns.flush();
             out

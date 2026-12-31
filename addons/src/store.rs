@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::mcp::config::{self, Config, Named};
 use crate::mcp::servers::Servers;
+use crate::plugins::Plugins;
 use crate::skills::{self, remote, Roots, Skill};
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -72,6 +73,7 @@ pub struct Store {
     saved: Mutex<Saved>,
     /// The servers that run.
     pub running: Arc<Servers>,
+    pub plugins: Plugins,
 }
 
 /// The home folder and opencode's config folder of this user.
@@ -96,9 +98,10 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
             Err(e) => return Err(format!("{}: {e}", file.display())),
         };
-        let running = Servers::new(root.join("mcp-tools.json"), home.clone());
+        let running = Servers::new("MCP server", root.join("mcp-tools.json"), home.clone());
+        let plugins = Plugins::load(root, &home, &config)?;
         let base = Roots { home, config, own: root.join("skills"), ..Default::default() };
-        Ok(Store { file, cache: root.join("skill-cache"), base, saved: Mutex::new(saved), running })
+        Ok(Store { file, cache: root.join("skill-cache"), base, saved: Mutex::new(saved), running, plugins })
     }
 
     /// Change what is saved; nothing changes when it cannot be written.
@@ -145,10 +148,17 @@ impl Store {
 
     /// The skills that are on for a chat in `project`, one for each id.
     pub fn active(&self, project: Option<&Path>) -> Vec<Skill> {
+        let brought = self.plugins.skills(project);
         if self.saved.lock().unwrap().skills.is_empty() {
-            return vec![];
+            return skills::by_id(brought);
         }
-        skills::by_id(self.skills(project).into_iter().filter(|f| f.on).map(|f| f.skill))
+        let on = self.skills(project).into_iter().filter(|f| f.on).map(|f| f.skill);
+        skills::by_id(brought.into_iter().chain(on))
+    }
+
+    /// End everything that runs.
+    pub async fn close(&self) {
+        tokio::join!(self.running.stop(None), self.plugins.running.stop(None));
     }
 
     pub fn switch_skills(&self, paths: &[PathBuf], on: bool) -> Result<(), String> {
@@ -247,6 +257,11 @@ impl Store {
                 if !known {
                     out.push(Offered { server, from: from.clone() });
                 }
+            }
+        }
+        for (server, from) in self.plugins.servers(project) {
+            if !added.iter().any(|a| a.name == server.name && a.config == server.config) {
+                out.push(Offered { server, from });
             }
         }
         out

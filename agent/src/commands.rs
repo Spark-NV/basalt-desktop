@@ -1,6 +1,6 @@
-//! What `/name` at the start of a message starts, besides the skills of this computer: a prompt of an MCP server, whose
-//! words are asked in the place of the message, or a skill of one. Both come from the server, so they are fetched when
-//! the message is sent, and the user hears at once when that fails.
+//! What `/name` at the start of a message starts, besides the skills of this computer: a prompt of an MCP server or a
+//! command of a plugin, whose words are asked in the place of the message, or a skill of a server. They come from a
+//! program, so they are fetched when the message is sent, and the user hears at once when that fails.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -39,7 +39,9 @@ pub fn names(app: &App, project: Option<&Path>) -> Vec<Value> {
         let about: Vec<_> = about.into_iter().filter(|a| !a.is_empty()).collect();
         json!({"id": command, "description": about.join("  ")})
     });
-    skills.chain(prompts).collect()
+    let plugins = crate::plugins::commands(app, project).into_iter();
+    let plugins = plugins.map(|(_, c)| json!({"id": c.name, "description": c.description}));
+    skills.chain(prompts).chain(plugins).collect()
 }
 
 fn folder(app: &App, chat: &str) -> Option<PathBuf> {
@@ -51,9 +53,12 @@ fn folder(app: &App, chat: &str) -> Option<PathBuf> {
 /// What a message of the chat starts on a server, as its turn keeps it; null when it starts nothing there.
 pub async fn started(app: &App, chat: &str, message: &str) -> Result<Value, String> {
     let message = message.trim_start();
-    let Some(rest) = message.strip_prefix('/') else { return Ok(Value::Null) };
     let project = folder(app, chat);
     let project = project.as_deref();
+    crate::plugins::ready(app, project).await;
+    let Some(rest) = message.strip_prefix('/') else {
+        return Ok(crate::plugins::prompt(app, project, chat, message).await);
+    };
     if crate::addons::named(message, &app.addons.active(project)).is_some() {
         return Ok(Value::Null);
     }
@@ -68,6 +73,9 @@ pub async fn started(app: &App, chat: &str, message: &str) -> Result<Value, Stri
                 return Err(format!("/{command} answered nothing to ask"));
             }
             return Ok(json!({"id": command, "text": text, "instead": true}));
+        }
+        if let Some(text) = crate::plugins::command(app, project, chat, command, typed).await {
+            return Ok(json!({"id": command, "text": text?, "instead": true}));
         }
         let failed = |e| format!("Unable to load skill {command}: {e}");
         let Some(skill) = crate::served::find(app, project, command).await.map_err(failed)? else {

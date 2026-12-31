@@ -30,6 +30,7 @@ mod outputs;
 mod partial;
 mod paths;
 mod plan;
+mod plugins;
 #[cfg(test)]
 mod project_tests;
 mod projects;

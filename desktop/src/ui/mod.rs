@@ -34,6 +34,7 @@ mod pack_picker;
 mod pages;
 mod panels;
 mod picker_view;
+mod plugins_view;
 #[cfg(target_os = "macos")]
 mod preview;
 mod queue_view;
@@ -144,6 +145,7 @@ const FIELDS: &[(&str, &str)] = &[
     (basalt_desktop::codebench::COUNT, "12"),
     (basalt_desktop::addons::SOURCE, "Folder or web address"),
     (basalt_desktop::mcp::PASTE, "Address, command or JSON"),
+    (basalt_desktop::plugins::PASTE, "Package or full path"),
     ("agent-rounds", "0 for no limit"),
     ("agent-prompt", "Instructions for the agent"),
     ("share-port", "Port"),
@@ -266,6 +268,7 @@ impl Desktop {
                         | "salty"
                         | "config"
                         | basalt_desktop::mcp::PASTE
+                        | basalt_desktop::plugins::PASTE
                 ));
                 if CODES.contains(&key) {
                     input.replace_on_paste();
@@ -294,7 +297,7 @@ impl Desktop {
                     input.set_font_size(14.);
                     input.set_row_limits(1, 1, 21.);
                 }
-                if key == basalt_desktop::mcp::PASTE {
+                if matches!(key, basalt_desktop::mcp::PASTE | basalt_desktop::plugins::PASTE) {
                     input.set_mono(true);
                     input.set_font_size(13.);
                     input.set_row_limits(1, 8, 21.);
@@ -431,6 +434,7 @@ impl Desktop {
                         "branch-name" => ui.s.create_branch(),
                         basalt_desktop::addons::SOURCE => ui.s.add_skill_source(),
                         basalt_desktop::mcp::PASTE => ui.s.add_mcp(),
+                        basalt_desktop::plugins::PASTE => ui.s.add_plugin(),
                         "agent-rounds" | "agent-prompt" => ui.s.save_agent_edit(),
                         "share-port" => ui.s.save_share_port(),
                         "cache-limit" => ui.s.review_limit(),

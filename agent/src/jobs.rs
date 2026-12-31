@@ -263,6 +263,8 @@ struct Ask<'a> {
     call: &'a str,
     dir: &'a Path,
     command: &'a str,
+    /// More variables it gets.
+    env: Vec<(String, String)>,
     limit: Option<Limit>,
     /// Longer output goes to a file.
     keep: usize,
@@ -369,8 +371,15 @@ impl Jobs {
         };
         // as it is now, not when the question was sent
         let offline = app.settings.get().block_internet;
-        let process =
-            Process::start(ask.dir, ask.command, &self.mark(n), Output::new(ask.keep, Box::new(open)), offline).await?;
+        let process = Process::start(
+            ask.dir,
+            ask.command,
+            &self.mark(n),
+            Output::new(ask.keep, Box::new(open)),
+            offline,
+            &ask.env,
+        )
+        .await?;
         let job = Arc::new(Job {
             n,
             chat: ask.chat.into(),
@@ -604,7 +613,8 @@ pub async fn run(
     }
     let call = turns.read(|v| v[t]["tool_call_id"].as_str().unwrap_or("").to_string());
     let limit = limit(args, background, st);
-    let job = jobs.start(&ctx.app, Ask { chat: &chat, call: &call, dir, command, limit, keep: max }).await?;
+    let env = crate::plugins::shell(&ctx.app, dir, command, turns, t).await;
+    let job = jobs.start(&ctx.app, Ask { chat: &chat, call: &call, dir, command, env, limit, keep: max }).await?;
     turns.edit(t, |x| x["started"] = json!(job.started));
     let after = match (background, st.background_after_s) {
         (true, _) => Some(FIRST_LOOK),

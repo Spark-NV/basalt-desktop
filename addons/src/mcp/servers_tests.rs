@@ -20,7 +20,7 @@ struct World {
 }
 fn world() -> World {
     let dir = tempfile::tempdir().unwrap();
-    let servers = Servers::new(dir.path().join("tools.json"), dir.path().to_path_buf());
+    let servers = Servers::new("MCP server", dir.path().join("tools.json"), dir.path().to_path_buf());
     World { dir, servers }
 }
 impl World {
@@ -169,7 +169,7 @@ async fn new_tools_show_and_are_kept_for_the_next_start() {
         until("the new tool", || w.tools(&want).contains(&"grown".into())).await;
         w.servers.stop(None).await;
         assert_eq!(w.status(), Status::Off);
-        let again = Servers::new(w.servers.file.clone(), w.dir.path().into());
+        let again = Servers::new("MCP server", w.servers.file.clone(), w.dir.path().into());
         let kept = again.listing("test", w.dir.path(), &want.config).unwrap();
         assert_eq!((kept.tools.len(), kept.instructions.as_deref()), (8, (how == "legacy").then_some("Be kind.")));
         again.keep_only([].into_iter());

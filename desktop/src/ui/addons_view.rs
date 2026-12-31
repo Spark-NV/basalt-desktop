@@ -23,7 +23,8 @@ impl Desktop {
         let a = &s.addons;
         let pad = if workspace_width(s, window) < 680. { 16. } else { 32. };
         let title = label("Add-ons", 30., FG).font_family("BasaltSemibold").line_height(px(37.));
-        let about = "Skills, MCP servers and web pages let your models do more. What is on works in every chat.";
+        let about =
+            "Skills, MCP servers, plugins and web pages let your models do more. What is on works in every chat.";
         let mut contents = col()
             .w_full()
             .max_w(px(936.))
@@ -38,7 +39,7 @@ impl Desktop {
         } else if a.problem.is_empty() {
             contents = contents.child(label("Looking for skills…", 14., SOFT));
         }
-        contents = contents.child(self.mcp_servers(cx));
+        contents = contents.child(self.mcp_servers(cx)).child(self.plugins(cx));
         if !a.view.is_null() {
             contents = contents.child(self.web_pages(cx));
         }

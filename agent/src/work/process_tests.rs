@@ -21,7 +21,7 @@ async fn start(command: &str) -> Ran {
 async fn run(command: &str, offline: bool) -> Ran {
     let dir = tempfile::tempdir().unwrap();
     let output = Output::new(16 << 10, Box::new(|| None));
-    let p = Process::start(dir.path(), command, &mark(), output, offline).await.unwrap();
+    let p = Process::start(dir.path(), command, &mark(), output, offline, &[]).await.unwrap();
     Ran { p, _dir: dir }
 }
 

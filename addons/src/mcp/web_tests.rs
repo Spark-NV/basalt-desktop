@@ -19,7 +19,7 @@ impl Asker for Nobody {
 
 fn servers() -> (tempfile::TempDir, Arc<Servers>) {
     let dir = tempfile::tempdir().unwrap();
-    let servers = Servers::new(dir.path().join("tools.json"), dir.path().to_path_buf());
+    let servers = Servers::new("MCP server", dir.path().join("tools.json"), dir.path().to_path_buf());
     (dir, servers)
 }
 

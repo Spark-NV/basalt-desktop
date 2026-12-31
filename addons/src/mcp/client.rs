@@ -612,6 +612,11 @@ impl Client {
         self.asking("resources/read", json!({"uri": uri}), asker).await
     }
 
+    /// Ask something that is not part of MCP, of a server that is Basalt's own.
+    pub async fn own(&self, method: &str, params: Value) -> Result<Value, Fault> {
+        self.request(method, params, ms(self.timeout.execution, EXECUTION)).await
+    }
+
     pub async fn call(&self, tool: &str, args: &Value, asker: Arc<dyn Asker>) -> Result<Value, Fault> {
         let params = json!({"name": tool, "arguments": args});
         match self.asking("tools/call", params.clone(), asker.clone()).await {

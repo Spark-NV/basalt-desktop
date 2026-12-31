@@ -17,7 +17,7 @@ struct World {
 async fn world() -> World {
     let (fake, dir) = (Fake::start().await, tempfile::tempdir().unwrap());
     fake.world().token = Some("t1".into());
-    let servers = Servers::new(dir.path().join("tools.json"), dir.path().to_path_buf());
+    let servers = Servers::new("MCP server", dir.path().join("tools.json"), dir.path().to_path_buf());
     World { fake, dir, servers }
 }
 
@@ -62,7 +62,7 @@ impl World {
         let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         f(kept.as_object_mut().unwrap().values_mut().next().unwrap());
         std::fs::write(&file, kept.to_string()).unwrap();
-        self.servers = Servers::new(self.dir.path().join("tools.json"), self.dir.path().to_path_buf());
+        self.servers = Servers::new("MCP server", self.dir.path().join("tools.json"), self.dir.path().to_path_buf());
         self.fake.world().got.clear();
     }
 

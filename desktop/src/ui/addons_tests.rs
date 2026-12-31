@@ -3,7 +3,7 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, size};
 
 fn page(cx: &mut TestAppContext, skills: serde_json::Value) -> (Entity<Desktop>, &mut VisualTestContext) {
     let (view, cx) = window_tests::window(cx, Page::Addons);
-    cx.simulate_resize(size(px(1200.), px(1000.)));
+    cx.simulate_resize(size(px(1200.), px(1400.)));
     cx.update(|w, app| {
         view.update(app, |ui, cx| {
             ui.s.addons.view = json!({"own":"/data/skills","skills":skills,

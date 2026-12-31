@@ -7,7 +7,7 @@ use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use basalt_addons::mcp::client::Asker;
-use basalt_addons::mcp::config::pasted;
+use basalt_addons::mcp::config::{pasted, Config};
 use basalt_addons::mcp::oauth::came_back;
 use basalt_addons::mcp::servers::{Listing, Servers, Status, Want};
 use basalt_addons::mcp::tools::{self, Part, Tool};
@@ -37,9 +37,13 @@ const TRIES: usize = 5;
 
 /// A server as it is started for a chat in `project`.
 pub fn want(app: &App, server: &Added, project: Option<&Path>) -> Want {
+    wanted(app, server.name.clone(), server.config.clone(), project)
+}
+
+pub fn wanted(app: &App, name: String, config: Config, project: Option<&Path>) -> Want {
     Want {
-        name: server.name.clone(),
-        config: server.config.clone(),
+        name,
+        config,
         dir: project.unwrap_or(app.addons.running.home()).to_path_buf(),
         offline: app.settings.get().block_internet,
         prepare: Some(if app.settings.get().block_internet { offline } else { online }),
@@ -59,7 +63,7 @@ fn offline(cmd: &mut Command) -> Result<(), String> {
 }
 
 /// Start a server; with `now`, also when it failed a moment ago.
-async fn start(running: Arc<Servers>, want: Want, now: bool) {
+pub async fn start(running: Arc<Servers>, want: Want, now: bool) {
     #[cfg(target_os = "macos")]
     crate::work::process::login_path::get().await;
     // the page and the calls tell what went wrong
@@ -77,12 +81,14 @@ pub struct Offered {
     resources: bool,
     /// The model takes images.
     pictures: bool,
+    plugins: crate::plugins::Offered,
 }
 
 impl Offered {
     /// What there is for a chat in `project`. The servers start meanwhile: a tool that is called waits for its own.
     pub fn to(app: &App, project: Option<&Path>, pictures: bool) -> Offered {
-        let mut out = Offered { pictures, ..Default::default() };
+        let plugins = crate::plugins::Offered::to(app, project);
+        let mut out = Offered { pictures, plugins, ..Default::default() };
         for server in app.addons.servers().into_iter().filter(|s| s.on) {
             let want = want(app, &server, project);
             if let Some(listing) = app.addons.running.listing(&want.name, &want.dir, &want.config) {
@@ -100,7 +106,7 @@ impl Offered {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.tools.is_empty() && !self.resources
+        self.tools.is_empty() && !self.resources && self.plugins.is_empty()
     }
 
     pub fn instructions(&self) -> Option<String> {
@@ -124,20 +130,21 @@ impl Offered {
             }
             free
         });
+        self.plugins.give(agent);
         agent.mcp = self;
     }
 }
 
 /// Where a call runs and shows.
-struct Place<'a> {
-    ctx: &'a Arc<Ctx>,
+pub struct Place<'a> {
+    pub ctx: &'a Arc<Ctx>,
     turns: &'a Arc<Turns>,
     t: usize,
     pictures: bool,
     max: usize,
 }
 
-/// Run a call of an MCP tool; None when `name` is none.
+/// Run a call of a tool of a server or a plugin; None when `name` is none.
 pub async fn exec(
     ctx: &Arc<Ctx>,
     agent: &Agent,
@@ -157,6 +164,9 @@ pub async fn exec(
         if let Some((_, server, tool)) = agent.mcp.tools.iter().find(|x| x.0 == name) {
             return Some(place.call(project, server, tool, args, agent.kind == Kind::Talk).await);
         }
+        if let Some(answer) = agent.mcp.plugins.exec(&place, project, name, args, agent.kind == Kind::Talk).await {
+            return Some(answer);
+        }
         match name {
             tools::LIST_RESOURCES if agent.mcp.resources => Some(place.list(project, args).await),
             tools::READ_RESOURCE if agent.mcp.resources => Some(place.read(project, args).await),
@@ -164,6 +174,8 @@ pub async fn exec(
         }
     };
     tokio::select! {
+        // a call that is none of these goes on to its own tool, which also answers a stop
+        biased;
         r = call => r,
         () = ctx.cancel.cancelled() => {
             turns.deny_waiting(t);
@@ -192,8 +204,27 @@ impl Place<'_> {
         talk: bool,
     ) -> Result<String, String> {
         let (app, server) = (&self.ctx.app, self.server(server)?);
-        self.turns.edit(self.t, |x| x["mcp"] = json!({"server": server.name, "tool": title(tool)}));
+        let allow = || app.addons.allow_tool(&server.name, &tool.name, true);
         let allowed = server.allow.contains(&tool.name);
+        if let Some(denied) = self.denied(&server.name, tool, args, talk, allowed, allow).await? {
+            return Ok(denied);
+        }
+        let answer = app.addons.running.call(want(app, &server, project), &tool.name, args, self.asker()).await?;
+        self.shown(&answer)
+    }
+
+    /// Show the call of a tool, and ask the user unless it is `allowed` to run. Answers what the model hears when it
+    /// may not; `allow` keeps that the user always allows it.
+    pub async fn denied(
+        &self,
+        of: &str,
+        tool: &Tool,
+        args: &Value,
+        talk: bool,
+        allowed: bool,
+        allow: impl Fn() -> Result<(), String>,
+    ) -> Result<Option<String>, String> {
+        self.turns.edit(self.t, |x| x["mcp"] = json!({"server": of, "tool": title(tool)}));
         // a plain chat has no modes
         let mode = if talk { Mode::Ask } else { self.ctx.mode() };
         let free = match mode {
@@ -202,20 +233,29 @@ impl Place<'_> {
             Mode::Plan => allowed && tool.read_only,
         };
         if !free {
-            let pending = json!({"id": new_id(), "kind": "mcp", "server": server.name, "tool": title(tool),
+            let pending = json!({"id": new_id(), "kind": "mcp", "server": of, "tool": title(tool),
                 "args": args, "always": mode == Mode::Ask});
             let d = hold(self.ctx, self.turns, self.t, pending).await?;
             if !d.yes {
                 let why = d.reason.trim();
                 let colon = if why.is_empty() { "." } else { ": " };
-                return Ok(format!("The user denied this call{colon}{why}"));
+                return Ok(Some(format!("The user denied this call{colon}{why}")));
             }
             if d.always {
-                app.addons.allow_tool(&server.name, &tool.name, true)?;
+                allow()?;
             }
         }
-        let answer = app.addons.running.call(want(app, &server, project), &tool.name, args, self.asker()).await?;
-        Ok(self.shown(tools::answer(&answer)?))
+        Ok(None)
+    }
+
+    /// The chat, the reply and the call this is, as a plugin gets them.
+    pub fn at(&self) -> Value {
+        crate::plugins::at(self.turns, self.t)
+    }
+
+    /// What a tool answered, as the model gets it.
+    pub fn shown(&self, answer: &Value) -> Result<String, String> {
+        Ok(self.pieces(tools::answer(answer)?))
     }
 
     async fn list(&self, project: Option<&Path>, args: &Value) -> Result<String, String> {
@@ -250,11 +290,11 @@ impl Place<'_> {
             ));
         }
         let v = app.addons.running.read(want(app, &server, project), uri, self.asker()).await?;
-        Ok(self.shown(tools::contents(&v)))
+        Ok(self.pieces(tools::contents(&v)))
     }
 
     /// What an answer is to the model, with its first picture on the turn.
-    fn shown(&self, parts: Vec<Part>) -> String {
+    fn pieces(&self, parts: Vec<Part>) -> String {
         let (mut texts, mut pictures) = (vec![], 0);
         for part in parts {
             texts.push(match part {
@@ -604,5 +644,5 @@ async fn allow(State(app): S, Json(b): Json<Allow>) -> R {
 
 #[cfg(test)]
 pub fn shown_for_test(ctx: &Arc<Ctx>, turns: &Arc<Turns>, t: usize, parts: Vec<Part>, max: usize) -> String {
-    Place { ctx, turns, t, pictures: true, max }.shown(parts)
+    Place { ctx, turns, t, pictures: true, max }.pieces(parts)
 }

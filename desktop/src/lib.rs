@@ -31,6 +31,7 @@ pub mod model_settings;
 mod navigation;
 pub mod onboarding;
 pub mod picker;
+pub mod plugins;
 pub mod preferences;
 pub mod progress;
 pub mod project;

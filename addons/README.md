@@ -1,8 +1,9 @@
 # Add-ons
 
-Skills, MCP servers and web pages for the models of Basalt Desktop. The engine is this crate; the Agent offers it to a
-model (`agent/src/addons.rs`, `commands.rs`, `mcp.rs`, `served.rs`, `webpage.rs`), and the app shows it on the
-Add-ons page (`desktop/src/addons.rs`, `mcp.rs`, `ui/addons_view.rs`, `ui/mcp_view.rs`).
+Skills, MCP servers, opencode's plugins and web pages for the models of Basalt Desktop. The engine is this crate; the
+Agent offers it to a model (`agent/src/addons.rs`, `commands.rs`, `mcp.rs`, `plugins.rs`, `served.rs`, `webpage.rs`),
+and the app shows it on the Add-ons page (`desktop/src/addons.rs`, `mcp.rs`, `plugins.rs`, and `addons_view.rs`, `mcp_view.rs`,
+`plugins_view.rs` in `ui`).
 
 [opencode](https://github.com/anomalyco/opencode) is the reference: what is found, how it is offered to the model and
 what a call answers follow its source, written here in Rust. Each file names the part it follows, and its tests carry
@@ -63,6 +64,37 @@ What Basalt does its own way:
 
 opencode's Code Mode, and servers that only speak the old HTTP with SSE are left out.
 
+## Plugins
+
+A plugin is JavaScript or TypeScript made for opencode 2: a module whose default export has an `id` and a `setup`, or an
+`effect` for those written with Effect. The code is in `src/plugins`:
+
+- `mod.rs` keeps which plugins are added and on, and finds those opencode and a project have
+- `install.rs` fetches packages with npm, whose scripts do not run
+- `host/` is the program that runs one plugin in Node.js. It speaks MCP, so a plugin starts, ends and is retried like a
+  server: its tools are MCP tools, its commands prompts, and `plugin/hook` asks what a hook makes of an event
+
+What a plugin can use:
+
+- `tool.transform`, `command.transform`, `skill.transform`, and `mcp.transform`, whose servers are offered on the page
+- the hooks `execute.before` and `execute.after` of `tool`, `create.before` of `shell`, `prompt` and `context` of
+  `session`; they see Basalt's tools under the names and arguments opencode has for them (`host/names.mjs`)
+- `session.prompt` in a command, `storage`, `options`
+
+Anything else of the API does nothing, and the page says that the plugin wants it: agents, models, providers, sign-ins,
+permissions, events, the other hooks, and changes to Basalt's own tools. Plugins for opencode's window and for
+opencode 1 are left out, and so is what only Bun has.
+
+What Basalt does its own way:
+
+- A plugin is off until the user switches it on. It runs with the user's rights, and its hooks run without asking. Its
+  tools ask like those of a server.
+- Of two tools with one name Basalt's own wins.
+- The user approves a command as the hooks left it. A hook of `shell` can add variables and not change it.
+- A plugin that fails or takes too long is passed over, and the chat goes on.
+- `Plugin.define` and `Tool.Error` are built in. A plugin that takes more from `effect` or `@opencode/plugin` needs the
+  real packages, which the page downloads when the user asks for it.
+
 ## Web pages
 
 `src/web` reads one page for a model and makes Markdown of it, without menus and scripts. It is off until the user
@@ -72,4 +104,5 @@ the user's own network. It does not search the web.
 ## What is kept
 
 The state is `addons.json` in the Agent's data folder. It holds the settings of servers, which may be keys, and only
-the user can read it. The sign-ins are in `mcp-logins.json`, which only the user can read either.
+the user can read it. `plugins.json` holds the plugins likewise, `plugins` the packages, and `plugin-data` what plugins
+store. The sign-ins are in `mcp-logins.json`, which only the user can read either.

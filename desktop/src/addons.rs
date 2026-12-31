@@ -67,6 +67,8 @@ impl State {
         });
         self.mcp.problem.clear();
         self.refresh_mcp();
+        self.plugins.problem.clear();
+        self.refresh_plugins();
     }
 
     pub fn switch_skill(&mut self, path: &str, on: bool) {
@@ -138,6 +140,7 @@ mod tests {
         s.enter_addons();
         answer(&mut s, json!({"ok":true,"value":view()}));
         answer(&mut s, json!({"ok":true,"value":{"servers":[],"offered":[]}}));
+        answer(&mut s, json!({"ok":true,"value":{"plugins":[],"offered":[]}}));
         let groups = s.addons.groups();
         let shown: Vec<_> = groups.iter().map(|g| (g.project, g.skills.len())).collect();
         assert_eq!(shown, [(None, 2), (Some("site"), 1)]);

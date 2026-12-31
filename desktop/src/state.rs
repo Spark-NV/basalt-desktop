@@ -124,6 +124,7 @@ pub struct State {
     pub codebench: crate::codebench::CodeBench,
     pub addons: crate::addons::Addons,
     pub mcp: crate::mcp::Mcp,
+    pub plugins: crate::plugins::Plugins,
     pub composer: crate::composer::Composer,
     pub internet: crate::internet::Internet,
     pub mention: crate::message_box::Mention,

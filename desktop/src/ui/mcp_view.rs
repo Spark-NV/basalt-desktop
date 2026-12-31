@@ -8,12 +8,12 @@ use super::{
 use basalt_desktop::approvals::reason_key;
 use basalt_desktop::mcp::{PASTE, arguments, tokens};
 
-const AMBER: u32 = 0xd9a35a;
+pub(super) const AMBER: u32 = 0xd9a35a;
 
-fn mono(words: impl Into<SharedString>, color: u32) -> Div {
+pub(super) fn mono(words: impl Into<SharedString>, color: u32) -> Div {
     label(words, 12.5, color).font_family("Geist Mono").line_height(px(19.))
 }
-fn small(cx: &Cx, id: String, title: &'static str, f: impl Fn(&mut State) + 'static) -> Stateful<Div> {
+pub(super) fn small(cx: &Cx, id: String, title: &'static str, f: impl Fn(&mut State) + 'static) -> Stateful<Div> {
     press(cx, id, compact_button(title, false), f).flex_none()
 }
 /// The command a server is started with, and the names of the settings it gets.
@@ -26,14 +26,14 @@ fn runs(server: &V) -> Div {
 }
 
 /// What a server has, in a few words; empty when it has nothing.
-fn offers(server: &V) -> String {
+pub(super) fn offers(server: &V) -> String {
     let kinds = [("tools", "tool"), ("skills", "skill"), ("prompts", "command")];
     let counts = kinds.map(|(k, one)| (list(&server[k]).len(), one)).into_iter().filter(|(n, _)| *n > 0);
     counts.map(|(n, one)| format!("{n} {one}{}", if n == 1 { "" } else { "s" })).collect::<Vec<_>>().join(", ")
 }
 
 /// A skill or a prompt of a server, which the user starts with a slash.
-fn started_by_name(x: &V, kind: &'static str) -> Div {
+pub(super) fn started_by_name(x: &V, kind: &'static str) -> Div {
     let words = col()
         .flex_1()
         .min_w_0()
@@ -42,13 +42,27 @@ fn started_by_name(x: &V, kind: &'static str) -> Div {
     row().w_full().pl(px(14.)).gap(px(16.)).child(words).child(label(kind, 13., DIM).flex_none())
 }
 
+/// A tool, with whether it runs without asking; `allow` gets its name and what to change that to.
+pub(super) fn tool_row(tool: &V, of: &str, cx: &Cx, allow: impl Fn(&mut State, &str, bool) + 'static) -> Div {
+    let (name, allowed) = (text(&tool["name"]).to_owned(), tool["allowed"] == true);
+    let words = col()
+        .flex_1()
+        .min_w_0()
+        .child(label(text(&tool["title"]).to_owned(), 14., FG).truncate())
+        .child(wrapped(text(&tool["description"]).to_owned(), SOFT).line_clamp(2));
+    let title = if allowed { "Runs without asking" } else { "Asks first" };
+    let button = small(cx, format!("{of}-allow-{name}"), title, move |s| allow(s, &name, !allowed));
+    row().w_full().pl(px(14.)).gap(px(16.)).child(words).child(button)
+}
+
 impl Desktop {
-    /// Open the page of a sign-in, and look at the servers again while the page shows one that starts or waits.
+    /// Open the page of a sign-in, and look at the servers and plugins again while the page shows one that
+    /// starts or waits.
     pub(super) fn sync_mcp(&mut self, w: &mut Window, cx: &mut Cx) {
         if let Some(url) = self.s.mcp.visit.take() {
             cx.open_url(&url);
         }
-        if self.s.page != Page::Addons || !self.s.mcp.starting() {
+        if self.s.page != Page::Addons || !(self.s.mcp.starting() || self.s.plugins.starting()) {
             self.mcp_clock = None;
         } else if self.host.is_some() && self.mcp_clock.is_none() {
             self.mcp_clock = Some(cx.spawn_in(w, async move |this, cx| {
@@ -56,6 +70,7 @@ impl Desktop {
                 let _ = this.update_in(cx, |ui, w, cx| {
                     ui.mcp_clock = None;
                     ui.s.refresh_mcp();
+                    ui.s.refresh_plugins();
                     ui.sync(w, cx)
                 });
             }));
@@ -161,28 +176,14 @@ impl Desktop {
             .when(!on && !busy, |d| d.child(small(cx, id("remove"), "Remove", of(State::remove_mcp))))
             .child(switch.flex_none());
         let head = row().w_full().items_start().gap(px(16.)).child(words).child(buttons);
-        let shown = tools.iter().filter(|_| open).map(|t| self.mcp_tool(&name, t, cx));
+        let shown = tools.iter().filter(|_| open).map(|t| {
+            let name = name.clone();
+            tool_row(t, "mcp", cx, move |s, tool, on| s.allow_mcp(&name, tool, on))
+        });
         let more = [("skills", "Skill"), ("prompts", "Command")].into_iter().filter(|_| open);
         let more = more.flat_map(|(k, kind)| list(&server[k]).iter().map(move |x| started_by_name(x, kind)));
         let shown = shown.chain(more);
         line_card().child(col().flex_1().min_w_0().gap(px(10.)).child(head).children(shown))
-    }
-
-    fn mcp_tool(&self, server: &str, tool: &V, cx: &Cx) -> Div {
-        let (name, allowed) = (text(&tool["name"]).to_owned(), tool["allowed"] == true);
-        let words = col()
-            .flex_1()
-            .min_w_0()
-            .child(label(text(&tool["title"]).to_owned(), 14., FG).truncate())
-            .child(wrapped(text(&tool["description"]).to_owned(), SOFT).line_clamp(2));
-        let title = if allowed { "Runs without asking" } else { "Asks first" };
-        let (server, id) = (server.to_owned(), format!("mcp-allow-{name}"));
-        row()
-            .w_full()
-            .pl(px(14.))
-            .gap(px(16.))
-            .child(words)
-            .child(small(cx, id, title, move |s| s.allow_mcp(&server, &name, !allowed)))
     }
 
     /// What the card of a call, a web page or a question of a server says; None for a card of another kind.

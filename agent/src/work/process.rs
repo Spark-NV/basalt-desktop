@@ -144,6 +144,7 @@ impl Process {
         mark: &str,
         output: Output,
         offline: bool,
+        env: &[(String, String)],
     ) -> Result<Process, String> {
         let failed = |e: std::io::Error| format!("{command}: {e}");
         let mut cmd = shell(command);
@@ -155,6 +156,7 @@ impl Process {
         let (mut reader, writer) = std::io::pipe().map_err(failed)?;
         cmd.current_dir(dir)
             .envs(PLAIN)
+            .envs(env.iter().map(|(k, v)| (k, v)))
             .env(MARK, mark)
             .stdin(Stdio::null())
             .stdout(writer.try_clone().map_err(failed)?)

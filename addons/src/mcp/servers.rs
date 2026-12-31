@@ -125,6 +125,8 @@ struct Line {
 type Key = (String, PathBuf);
 
 pub struct Servers {
+    /// What one is called where the model or the user reads of it.
+    kind: &'static str,
     file: PathBuf,
     home: PathBuf,
     kept: Mutex<BTreeMap<String, Listing>>,
@@ -168,11 +170,11 @@ impl Drop for Call<'_> {
 impl Servers {
     /// `file` keeps what servers offered, and a file beside it their sign-ins. One that cannot be read is written anew:
     /// every server is asked again anyway.
-    pub fn new(file: PathBuf, home: PathBuf) -> Arc<Self> {
+    pub fn new(kind: &'static str, file: PathBuf, home: PathBuf) -> Arc<Self> {
         let kept = std::fs::read(&file).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
         let logins = Logins::load(file.with_file_name("mcp-logins.json"));
         let (lines, signing, confirmed, files) = Default::default();
-        Arc::new(Servers { file, home, kept: Mutex::new(kept), lines, logins, signing, confirmed, files })
+        Arc::new(Servers { kind, file, home, kept: Mutex::new(kept), lines, logins, signing, confirmed, files })
     }
 
     /// The folder of a chat without a project.
@@ -314,7 +316,7 @@ impl Servers {
         what: &str,
         run: impl Fn(Arc<Client>) -> F + Send,
     ) -> Result<T, String> {
-        let name = want.name.clone();
+        let (name, kind) = (want.name.clone(), self.kind);
         let open = async |now: bool| {
             let (this, want) = (self.clone(), want.clone());
             let opened = tokio::spawn(async move { this.open(want, now).await }).await.map_err(|e| e.to_string())?;
@@ -322,7 +324,7 @@ impl Servers {
                 Fault::SignIn(_) => format!(
                     "MCP server \"{name}\" needs the user to sign in. Ask them to press Sign in on Basalt's Add-ons page."
                 ),
-                f => format!("MCP server \"{name}\" is not connected: {f}"),
+                f => format!("{kind} \"{name}\" is not connected: {f}"),
             })
         };
         let (mut line, client) = open(false).await?;
@@ -340,7 +342,7 @@ impl Servers {
         done.map_err(|f| match f {
             // it is not sent again: what it does may be done
             Fault::Closed(why) => format!(
-                "MCP server \"{name}\" lost its connection before {what} finished. It may already have run, and it was \
+                "{kind} \"{name}\" lost its connection before {what} finished. It may already have run, and it was \
                  not sent again. {why}"
             ),
             Fault::SignIn(_) => {
@@ -362,6 +364,11 @@ impl Servers {
             async move { c.call(tool, args, asker).await }
         };
         self.on(want, tool, run).await
+    }
+
+    /// Ask something that is not part of MCP, of a server that is Basalt's own.
+    pub async fn own(self: &Arc<Self>, want: Want, method: &str, params: &Value) -> Result<Value, String> {
+        self.on(want, method, |c| async move { c.own(method, params.clone()).await }).await
     }
 
     pub async fn resources(self: &Arc<Self>, want: Want) -> Result<(Vec<Value>, Vec<Value>), String> {

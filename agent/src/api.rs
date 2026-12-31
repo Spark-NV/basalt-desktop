@@ -349,6 +349,8 @@ struct Send {
     agent: String,
     /// How long the model thinks; absent leaves the template's default.
     think: Option<crate::runloop::Think>,
+    /// The chat template to ask with; absent is the model's own.
+    template: Option<String>,
     /// Drop this turn and everything after it first (edit and regenerate).
     from: Option<usize>,
     /// The machine that runs the model, and the model. Salty reads this machine's state and docs.
@@ -501,7 +503,7 @@ fn question(app: &App, s: &Sess, b: &Send, skill: Value) -> Result<Waiting, Bad>
         q["files"] = json!(b.files);
         crate::attached::whole(&mut q["files"]);
     }
-    let q = Waiting::new(q, b.model.clone(), b.think.clone());
+    let q = Waiting::new(q, b.model.clone(), b.think.clone()).with(b.template.clone());
     let kept = s.turns.read(|t| pictures(&t[..b.from.unwrap_or(t.len()).min(t.len())]));
     let waits = s.turns.queued(|q| q.turns().map(|t| pictures(std::slice::from_ref(t))).sum::<usize>());
     if kept + waits + pictures(std::slice::from_ref(&q.turn))
@@ -561,6 +563,7 @@ fn reply(
         ep: ep.clone(),
         name: b.model.clone(),
         think: if salty { None } else { b.think },
+        template: b.template.filter(|_| !salty),
         max_context: b.max_context,
         tz_min: b.tz_min,
     };

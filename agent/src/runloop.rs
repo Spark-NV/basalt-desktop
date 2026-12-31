@@ -30,6 +30,8 @@ pub struct Model {
     /// How long the model thinks: off, on, or one of the engine's tiers; None (no pick yet, and Salty) leaves the
     /// template's default.
     pub think: Option<Think>,
+    /// The chat template to ask with, by the name the engine lists it under; None is the model's own.
+    pub template: Option<String>,
     pub max_context: u64,
     /// Minutes the user's clock is behind UTC, for the time Salty tells.
     pub tz_min: i32,

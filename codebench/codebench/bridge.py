@@ -24,8 +24,9 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 
 class Bridge:
-    def __init__(self, sock, model):
-        self.model, self.sock = model, str(sock)
+    def __init__(self, sock, model, template=None):
+        """`template` names the chat template every question is asked with; None leaves the model's own."""
+        self.model, self.template, self.sock = model, template, str(sock)
         self.calls = []
         self.live = None
         self.away = None
@@ -100,6 +101,8 @@ class Bridge:
         return code, value
 
     def _stream(self, body, call):
+        if self.template:
+            body = {**body, "chat_template_kwargs": {**body.get("chat_template_kwargs", {}), "template": self.template}}
         c = http.client.HTTPConnection("127.0.0.1", basalt.port(), timeout=7200)
         try:
             c.request("POST", "/v1/chat/completions", json.dumps(

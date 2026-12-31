@@ -188,7 +188,7 @@ pub(crate) async fn rig(replies: Vec<&str>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.txt"), "old\n").unwrap();
     let app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
-    let model = Model { ep, name: "m".into(), think: None, max_context: 1000, tz_min: 0 };
+    let model = Model { ep, name: "m".into(), think: None, template: None, max_context: 1000, tz_min: 0 };
     let ctx = Ctx::new(app.clone(), model, Settings::default());
     let turns = Turns::new(vec![json!({"role": "user", "content": "go"})], None);
     Rig { app, ctx, turns, dir, script, _data: data }
@@ -281,6 +281,16 @@ async fn thinking_off_is_asked_for_in_both_fields() {
     let b = r.script.lock().unwrap().1[0].clone();
     assert_eq!((&b["enable_thinking"], &b["chat_template_kwargs"]["enable_thinking"]), (&json!(false), &json!(false)));
     assert!(b.get("tools").is_none());
+}
+
+#[tokio::test]
+async fn a_chat_template_is_named_beside_the_thinking() {
+    let mut r = rig(vec![&text_reply("hi")]).await;
+    let model = Model { think: Some(Think::On), template: Some("calm".into()), ..r.ctx.model.clone() };
+    r.ctx = Ctx::new(r.app.clone(), model, Settings::default());
+    run(&r.ctx, &r.turns, None, true).await;
+    let b = r.script.lock().unwrap().1[0].clone();
+    assert_eq!(b["chat_template_kwargs"], json!({"enable_thinking": true, "template": "calm"}));
 }
 
 #[test]
@@ -1051,8 +1061,11 @@ async fn stop_closes_the_engine_request_whether_it_answered_yet_or_not() {
         let data = tempfile::tempdir().unwrap();
         let a = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
         let ep = Endpoint { host: "127.0.0.1".into(), port, fingerprint: None, token: "t".into() };
-        let ctx =
-            Ctx::new(a, Model { ep, name: "m".into(), think: None, max_context: 1000, tz_min: 0 }, Settings::default());
+        let ctx = Ctx::new(
+            a,
+            Model { ep, name: "m".into(), think: None, template: None, max_context: 1000, tz_min: 0 },
+            Settings::default(),
+        );
         let turns = Turns::new(vec![json!({"role": "user", "content": "go"})], None);
         let (c, t) = (ctx.clone(), turns.clone());
         let task = tokio::spawn(async move { run(&c, &t, None, true).await });

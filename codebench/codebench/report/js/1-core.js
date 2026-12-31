@@ -91,11 +91,14 @@ function luck(a, b) {
 }
 
 // ---- runs, exercises, results
-/** Some model is here at several thinking levels, so every name says its level. */
-const LEVELS = new Set(D.runs.map(r => r.model)).size < D.runs.length;
+const differ = key => D.runs.some(r => D.runs.some(o => o.model === r.model && o[key] !== r[key]));
+/** Some model is here at several thinking levels, or with several chat templates, so every name says which. */
+const LEVELS = differ("effort"), TEMPLATES = differ("template");
+const templateOf = r => r.template || "default";
 D.runs.forEach((r, i) => {
   r.i = i;
-  r.name = r.model + (r.effort && LEVELS ? ` (${r.effort})` : "");
+  const said = [LEVELS && r.effort, TEMPLATES && `${templateOf(r)} template`].filter(Boolean);
+  r.name = r.model + (said.length ? ` (${said.join(", ")})` : "");
   // A colour belongs to a run for good. Past eight there are no more that everyone can tell apart.
   r.color = `var(--s${i < 8 ? i : 8})`;
 });

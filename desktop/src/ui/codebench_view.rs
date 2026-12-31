@@ -4,7 +4,7 @@ use super::{
     shell::*,
     *,
 };
-use basalt_desktop::codebench::{COUNT, COUNTS, by_model};
+use basalt_desktop::codebench::{COUNT, COUNTS, by_model, same_run};
 
 const INK: u32 = 0xe9eaec;
 const DIM: u32 = 0x84878e;
@@ -24,18 +24,6 @@ fn duration(seconds: f64) -> String {
 fn press(cx: &Cx, id: impl Into<SharedString>, face: Div, f: impl Fn(&mut State) + 'static) -> Stateful<Div> {
     let id = id.into();
     action(cx, id.clone(), face, f).debug_selector(move || id.to_string())
-}
-/// A choice among a few: the picked one stands on a lighter ground.
-fn choice(cx: &Cx, id: String, title: String, on: bool, f: impl Fn(&mut State) + 'static) -> Stateful<Div> {
-    let face = row()
-        .flex_none()
-        .h(px(28.))
-        .px(px(11.))
-        .rounded(px(6.))
-        .when(on, |d| d.bg(rgb(HOVER)))
-        .when(!on, |d| d.hover(|d| d.bg(rgb(0x1e1f23))))
-        .child(label(title, 13., if on { INK } else { SOFT }).when(on, |d| d.font_family("BasaltMedium")));
-    press(cx, id, face, f)
 }
 /// A setting of the form: its name and explanation, and its choices beside them or, on a narrow page, below.
 fn setting(name: &'static str, detail: String, narrow: bool, choices: Div) -> Div {
@@ -62,12 +50,13 @@ fn tick(on: bool) -> Div {
         .border_color(rgb(if on { ACCENT } else { 0x4a4c52 }))
         .when(on, |d| d.child(icon("check").size(px(13.)).text_color(rgb(ACCENT))))
 }
-/// A model, with how hard it thinks.
+/// A model, with how hard it thinks and the chat template it is asked with when that is not its own.
 fn run_name(run: &V) -> String {
-    match text(&run["effort"]) {
-        "" => text(&run["model"]).to_owned(),
-        effort => format!("{} ({effort})", text(&run["model"])),
+    let how = [text(&run["effort"]), text(&run["template"])].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>();
+    if how.is_empty() {
+        return text(&run["model"]).to_owned();
     }
+    format!("{} ({})", text(&run["model"]), how.join(", "))
 }
 /// "2 of 3 solved": what a run has so far.
 fn score(run: &V) -> String {
@@ -201,7 +190,7 @@ impl Desktop {
     /// How a model did in each suite so far, when a test has several.
     fn by_suite(&self, run: &V, parts: &[V]) -> Option<String> {
         let suites = list(&self.s.codebench.view["suites"]);
-        let own = parts.iter().filter(|p| p["model"] == run["model"] && p["effort"] == run["effort"]);
+        let own = parts.iter().filter(|p| same_run(p, run));
         let told = own.map(|p| {
             let name = suites.iter().find(|x| x["id"] == p["suite"]).map_or(text(&p["suite"]), |x| text(&x["name"]));
             match score(p).as_str() {
@@ -251,13 +240,13 @@ impl Desktop {
         let most = b.most();
         let counts = COUNTS.into_iter().filter(|n| *n < most).chain([most]).map(|n| {
             let title = if n == most { "All".to_owned() } else { n.to_string() };
-            choice(cx, format!("bench-count-{n}"), title, count == Some(n), move |s| {
+            chip(cx, format!("bench-count-{n}"), title, count == Some(n), move |s| {
                 s.fields.insert(COUNT, n.to_string());
             })
         });
         let counts = row().children(counts).child(number_field(self.inputs[COUNT].clone(), 58., HOVER));
         let sets = (1..=5)
-            .map(|n| choice(cx, format!("bench-set-{n}"), n.to_string(), b.set == n, move |s| s.codebench.set = n));
+            .map(|n| chip(cx, format!("bench-set-{n}"), n.to_string(), b.set == n, move |s| s.codebench.set = n));
         let settings = vec![
             setting("Exercises", "From each test, spread evenly over its languages.".into(), narrow, counts),
             setting(
@@ -273,7 +262,10 @@ impl Desktop {
             .child(label("Tick as many as you like. Each has its own languages.", 13., SOFT).mt(px(-6.)))
             .child(card_rows(suite_rows.collect()))
             .child(section_title("Which models").mt(px(10.)))
-            .child(label("Pick several thinking levels to compare a model with itself.", 13., SOFT).mt(px(-6.)))
+            .child(
+                label("Pick several thinking levels or chat templates to compare a model with itself.", 13., SOFT)
+                    .mt(px(-6.)),
+            )
             .child(card_rows(models.collect()).measure("bench-models", cx))
             .child(section_title("How much").mt(px(10.)))
             .child(card_rows(settings).rounded_b(px(0.)))
@@ -286,10 +278,10 @@ impl Desktop {
             let (suite, l) = (id.to_owned(), text(l).to_owned());
             let name = self.s.codebench.view["languages"][&l].as_str().unwrap_or(&l).to_owned();
             let on = picked.contains(&l);
-            choice(cx, format!("bench-language-{id}-{l}"), name, on, move |s| s.bench_language(&suite, Some(&l)))
+            chip(cx, format!("bench-language-{id}-{l}"), name, on, move |s| s.bench_language(&suite, Some(&l)))
         });
         let key = id.to_owned();
-        let every = choice(cx, format!("bench-language-{id}-all"), "All".into(), picked.is_empty(), move |s| {
+        let every = chip(cx, format!("bench-language-{id}-all"), "All".into(), picked.is_empty(), move |s| {
             s.bench_language(&key, None)
         });
         let name = label("Languages", 13., DIM).mr(px(6.));
@@ -306,16 +298,31 @@ impl Desktop {
         let key = id.clone();
         let pick = press(cx, format!("bench-model-{id}"), face, move |s| s.tick_bench_model(&key)).flex_1().min_w_0();
         let efforts = list(&m["efforts"]);
-        let line = line_card().when(narrow, |d| d.flex_col().items_stretch()).child(pick);
-        if !on || efforts.is_empty() {
-            return line;
+        let line = row().w_full().gap(px(14.)).when(narrow, |d| d.flex_col().items_stretch()).child(pick);
+        let card = line_card().flex_col().items_stretch().gap(px(8.));
+        if !on {
+            return card.child(line);
+        }
+        let templates = b.templates_of(&id).into_iter().map(|name| {
+            let (id, name, on) = (id.clone(), name.to_owned(), b.uses_template(&id, name));
+            let title = super::templates_view::template_title(&name).to_owned();
+            chip(cx, format!("bench-template-{id}-{name}"), title, on, move |s| s.bench_template(&id, &name))
+        });
+        let templates: Vec<_> = templates.collect();
+        let templates = (!templates.is_empty()).then(|| {
+            let name = label("Chat template", 13., DIM).mr(px(6.));
+            row().flex_wrap().pl(px(30.)).gap(px(2.)).child(name).children(templates)
+        });
+        if efforts.is_empty() {
+            return card.child(line).children(templates);
         }
         let levels = efforts.iter().map(|e| {
             let (id, effort) = (id.clone(), text(e).to_owned());
             let on = b.models[&id].contains(&effort);
-            choice(cx, format!("bench-effort-{id}-{effort}"), effort.clone(), on, move |s| s.bench_effort(&id, &effort))
+            chip(cx, format!("bench-effort-{id}-{effort}"), effort.clone(), on, move |s| s.bench_effort(&id, &effort))
         });
-        line.child(row().flex_none().gap(px(2.)).child(label("Thinking", 13., DIM).mr(px(6.))).children(levels))
+        let levels = row().flex_none().gap(px(2.)).child(label("Thinking", 13., DIM).mr(px(6.))).children(levels);
+        card.child(line.child(levels)).children(templates)
     }
 
     fn start_row(&self, cx: &Cx) -> Div {
@@ -338,7 +345,9 @@ impl Desktop {
         let runs = picks.len() as u64;
         let models = picks.chunk_by(|x, y| x.0 == y.0).count() as u64;
         let mut plan = plural(models, "model");
-        if runs > models {
+        if picks.iter().any(|p| !p.2.is_empty()) {
+            plan += &format!(" in {} in all", plural(runs, "way"));
+        } else if runs > models {
             plan += &format!(" at {} in all", plural(runs, "thinking level"));
         }
         plan += &format!(", {} each", plural(b.exercises(count), "exercise"));

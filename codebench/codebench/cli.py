@@ -25,7 +25,7 @@ def brief(session):
     asked = {r["key"]: r for r in info["runs"]}
     for run in status.get("runs", []):
         r = asked[run["key"]]
-        run.update(effort=store.level(r), suite=r["suite"], total=r["count"])
+        run.update(effort=store.level(r), template=r.get("template"), suite=r["suite"], total=r["count"])
     state = status.get("state", "new")
     going = engine.alive(status)
     if not going and state not in ("done", "failed", "new"):
@@ -87,11 +87,13 @@ def options(given):
     return name, values.split(",") if values else None
 
 
-def entries(models):
-    """Models, each with the levels given for it, and "all"."""
+def entries(models, templates=()):
+    """Models, each with the levels and the chat templates given for it, and "all"."""
+    named = dict(map(options, templates))
     if models == ["all"]:
-        return [{"model": m["id"]} for m in basalt.models()]
-    return [{"model": name, "effort": e} for name, efforts in map(options, models) for e in efforts or [None]]
+        models = [m["id"] for m in basalt.models()]
+    return [{"model": name, "effort": e, "template": None if t == "default" else t}
+            for name, efforts in map(options, models) for t in named.get(name) or ["default"] for e in efforts or [None]]
 
 
 def start(a):
@@ -101,7 +103,7 @@ def start(a):
     chosen = [options(s) for s in a.suite or ["aider_polyglot"]]
     for name, _ in chosen:
         suites.get(name).download(lambda m: print(m, file=sys.stderr, flush=True))
-    session = engine.new_session(chosen, a.count, entries(a.model), a.seed, a.name)
+    session = engine.new_session(chosen, a.count, entries(a.model, a.template), a.seed, a.name)
     launch(session)
     return brief(session)
 
@@ -163,6 +165,8 @@ def main(argv=None):
                    help="NAME, or NAME=LANGUAGE,LANGUAGE for only these; can be repeated (default: aider_polyglot)")
     c.add_argument("--count", type=int, default=12, help="how many exercises of each suite (0 = all)")
     c.add_argument("--model", action="append", required=True, help="NAME, NAME=EFFORT,EFFORT or all; can be repeated")
+    c.add_argument("--template", action="append", default=[],
+                   help="MODEL=NAME,NAME to test a model with these chat templates; default is its own")
     c.add_argument("--seed", type=int, default=1, help="another number picks other exercises")
     c.add_argument("--name", default="")
     c.set_defaults(go=start)

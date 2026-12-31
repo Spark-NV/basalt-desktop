@@ -110,6 +110,10 @@ impl State {
         if !salty && let Some(think) = self.think_value(&model) {
             body["think"] = think;
         }
+        let template = self.template_of(&model);
+        if !salty && template != crate::templates::OWN {
+            body["template"] = json!(template);
+        }
         body["max_context"] = json!(self.frame["engine"]["max_context"].as_u64().unwrap_or_default());
         body["vision"] = json!(self.model_images(&model).unwrap_or_default());
         body["model"] = json!(model);

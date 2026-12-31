@@ -69,6 +69,8 @@ impl State {
         self.refresh_mcp();
         self.plugins.problem.clear();
         self.refresh_plugins();
+        self.templates.problem.clear();
+        self.reread_engine_models();
         self.consult.problem.clear();
         self.refresh_consult(State::consult_limits);
     }

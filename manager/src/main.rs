@@ -21,6 +21,7 @@ mod settings;
 mod setup;
 mod share;
 mod storage;
+mod templates;
 mod upgrade;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

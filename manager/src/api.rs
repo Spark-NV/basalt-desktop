@@ -182,6 +182,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::remove::routes())
         .merge(crate::browse::routes())
         .merge(crate::setup::routes())
+        .merge(crate::templates::routes())
         .route("/v1/{*rest}", any(proxy))
         .route("/api/salty/config", get(proxy))
         .route("/health", get(proxy))

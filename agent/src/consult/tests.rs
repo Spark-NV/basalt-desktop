@@ -70,7 +70,7 @@ async fn rig(replies: Vec<String>, consult: Value) -> Rig {
     store.set_key("k").await.unwrap();
     store.pick("openrouter:a/good", true).unwrap();
     Arc::get_mut(&mut app).unwrap().consult = Arc::new(store);
-    let model = Model { ep, name: "m".into(), think: None, max_context: 100_000, tz_min: 0 };
+    let model = Model { ep, name: "m".into(), think: None, template: None, max_context: 100_000, tz_min: 0 };
     let ctx = Ctx::new(app.clone(), model, Settings::default());
     let turns = Turns::new(vec![json!({"role": "user", "content": "find the bug", "consult": consult})], None);
     Rig { app, ctx, turns, dir, script, heard, _data: data }

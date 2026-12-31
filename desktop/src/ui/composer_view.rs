@@ -373,7 +373,8 @@ impl Desktop {
                     "agent-settings",
                     plus_row(cx, "agent-settings", icon("sliders"), text("agent-settings", "Agent settings")),
                     State::agent_settings,
-                ));
+                ))
+                .children(self.template_menu(cx));
         }
         if mode == "project-menu" {
             return self.projects_menu(cx);
@@ -444,7 +445,7 @@ impl Desktop {
     }
 }
 /// A row of the "+" and the model menu: one 17px icon column, the name, then whatever ends the row.
-fn plus_row(cx: &Cx, key: &str, mark: Svg, name: impl IntoElement) -> Div {
+pub(super) fn plus_row(cx: &Cx, key: &str, mark: Svg, name: impl IntoElement) -> Div {
     let mark = div().flex().flex_none().size(px(17.)).items_center().justify_center().child(mark);
     row()
         .gap(px(9.))

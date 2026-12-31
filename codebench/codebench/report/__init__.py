@@ -83,8 +83,9 @@ def gather(sessions):
             if not results:
                 continue
             samples = session.samples(run["key"])
-            n, mine = runs.setdefault((run["model"], store.level(run)), (len(runs), {"load": 0, "samples": []}))
-            mine.update(model=run["model"], effort=store.level(run), about=run["about"],
+            n, mine = runs.setdefault((run["model"], store.level(run), run.get("template")), (len(runs), {"load": 0, "samples": []}))
+            mine.update(model=run["model"], effort=store.level(run), template=run.get("template"),
+                        about=run["about"],
                         load=mine["load"] + (run.get("load_seconds") or 0))
             mine["samples"] = after(mine["samples"], samples)
             for r in results:

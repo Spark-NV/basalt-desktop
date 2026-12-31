@@ -20,7 +20,8 @@ class Stopped(Exception):
 
 def new_session(chosen, count, entries, seed=1, name=""):
     """`chosen` is [(suite, its languages or None)], and `count` exercises are picked from each. `entries` is
-    [{"model": ..., "effort": ... or None}]; the same model may be in it once for each effort. With no effort it is the
+    [{"model": ..., "effort": ... or None, "template": ... or None}]; the same model may be in it once for each pair of
+    effort and chat template. With no template it is the model's own chat template. With no effort it is the
     model's own, noted by name: that default can change between two tests."""
     picked, infos = [], []
     for suite, languages in dict(chosen).items():
@@ -43,10 +44,14 @@ def new_session(chosen, count, entries, seed=1, name=""):
         effort = e.get("effort") or m["effort"]
         if e.get("effort") and effort not in m["efforts"]:
             raise ValueError(f"{m['id']} thinks at these levels: {', '.join(m['efforts']) or 'none'}")
+        template = e.get("template")
+        if template and template not in m["templates"]:
+            raise ValueError(f"{m['id']} has these chat templates: {', '.join(['default', *m['templates']])}")
         for suite in infos:
-            key = store.slug("-".join(filter(None, (m["id"], effort, suite["id"]))))
+            key = store.slug("-".join(filter(None, (m["id"], effort, template, suite["id"]))))
             if key not in [r["key"] for r in runs]:
-                runs.append({"key": key, "model": m["id"], "effort": effort, "about": m, "suite": suite["id"],
+                runs.append({"key": key, "model": m["id"], "effort": effort, "template": template, "about": m,
+                             "suite": suite["id"],
                              "count": sum(t["suite"] == suite["id"] for t in picked)})
     if not runs:
         raise ValueError("Choose at least one model.")
@@ -69,7 +74,8 @@ class Progress:
         self.session, self.lock, self.bridge = session, threading.RLock(), None
         self.data = {"id": session.id, "state": "starting", "pid": os.getpid(), "started": time.time(),
                      "total": info["count"], "message": "Getting ready", "task": None, "run": None,
-                     "runs": [{"key": r["key"], "model": r["model"], "effort": store.level(r), "suite": r["suite"],
+                     "runs": [{"key": r["key"], "model": r["model"], "effort": store.level(r),
+                               "template": r.get("template"), "suite": r["suite"],
                                "total": r["count"], "state": "waiting",
                                "done": 0, "passed": 0, "first": 0, "broke": 0, "seconds": 0} for r in info["runs"]]}
         self.over = threading.Event()
@@ -189,13 +195,13 @@ def one_run(session, info, suite, run, progress):
         "tasks": [{"id": t["id"], "language": t["language"]} for t in todo]})
     store.write(work / "settings.json", suite.model_settings(run))
     progress.run(key, state="running")
-    level = store.level(run)
-    progress.set(message=f"Testing {run['model']}{f' ({level})' if level else ''} on {suite.info['name']}")
+    how = ", ".join(filter(None, (store.level(run), run.get("template"))))
+    progress.set(message=f"Testing {run['model']}{f' ({how})' if how else ''} on {suite.info['name']}")
     name = "basalt-codebench-" + store.slug(session.id)
     # A socket's path must be short, whatever the data folder is called.
     with tempfile.TemporaryDirectory(prefix="codebench-") as short, \
             open(session.dir / "log.txt", "a") as log, Sampler(session.dir / "samples" / f"{key}.csv"):
-        bridge = progress.bridge = Bridge(Path(short) / "basalt.sock", run["model"])
+        bridge = progress.bridge = Bridge(Path(short) / "basalt.sock", run["model"], run.get("template"))
         events = out / "events.jsonl"
         events.touch()
         process = box.start(name, suite.tag, [

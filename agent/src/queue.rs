@@ -24,6 +24,9 @@ pub struct Waiting {
     pub model: String,
     #[serde(skip)]
     think: Option<Think>,
+    /// The chat template it is asked with.
+    #[serde(skip)]
+    template: Option<String>,
     /// The user is changing it: it does not go out meanwhile.
     #[serde(skip)]
     pub held: bool,
@@ -41,10 +44,15 @@ impl Waiting {
         Waiting { id, turn, model, think, ..Default::default() }
     }
 
+    pub fn with(self, template: Option<String>) -> Self {
+        Waiting { template, ..self }
+    }
+
     /// Whether a reply of `model` takes it. In the middle of a task it joins however long the model thinks; as a
     /// question of its own (`end`) it is asked the way it was sent.
     pub fn fits(&self, model: &Model, end: bool) -> bool {
-        (self.model.is_empty() || self.model == model.name) && (!end || self.notice() || self.think == model.think)
+        let same = self.think == model.think && self.template == model.template;
+        (self.model.is_empty() || self.model == model.name) && (!end || self.notice() || same)
     }
 
     /// Its turn, asked in `mode` (Salty's messages have none).

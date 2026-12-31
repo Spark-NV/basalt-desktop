@@ -51,8 +51,9 @@ mod start_view;
 mod step_row;
 mod steps;
 mod streaming;
-mod transcript;
 #[cfg(target_os = "linux")]
+mod templates_view;
+mod transcript;
 mod tray;
 mod uninstall_view;
 mod welcome;
@@ -146,6 +147,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("branch-name", "topic"),
     (basalt_desktop::codebench::COUNT, "12"),
     (basalt_desktop::addons::SOURCE, "Folder or web address"),
+    (basalt_desktop::templates::SOURCE, "Hugging Face address or full path of a .jinja file"),
     (basalt_desktop::mcp::PASTE, "Address, command or JSON"),
     (basalt_desktop::plugins::PASTE, "Package or full path"),
     (basalt_desktop::consult::KEY, "sk-or-…"),
@@ -459,6 +461,7 @@ impl Desktop {
                         "path" => ui.s.browse(ui.s.field(key).into()),
                         "branch-name" => ui.s.create_branch(),
                         basalt_desktop::addons::SOURCE => ui.s.add_skill_source(),
+                        basalt_desktop::templates::SOURCE => ui.s.add_template(),
                         basalt_desktop::mcp::PASTE => ui.s.add_mcp(),
                         basalt_desktop::plugins::PASTE => ui.s.add_plugin(),
                         basalt_desktop::consult::KEY => ui.s.save_consult_key(),

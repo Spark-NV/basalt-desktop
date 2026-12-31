@@ -11,7 +11,7 @@ use crate::agents::Agent;
 use crate::model::Sse;
 use crate::partial::Files;
 use crate::retry::{self, Fail, Tries, Why};
-use crate::runloop::{Ctx, Think};
+use crate::runloop::{Ctx, Model, Think};
 use crate::turns::Turns;
 
 pub struct Round {
@@ -33,6 +33,14 @@ pub fn think_fields(body: &mut Value, think: Option<&Think>) {
         }
         Some(Think::On) => body["chat_template_kwargs"] = json!({"enable_thinking": true}),
         Some(Think::Effort(e)) => body["reasoning_effort"] = json!(e),
+    }
+}
+
+/// How the user wants the model asked: how hard it thinks, and with which chat template.
+pub fn ask_as(body: &mut Value, model: &Model) {
+    think_fields(body, model.think.as_ref());
+    if let Some(name) = &model.template {
+        body["chat_template_kwargs"]["template"] = json!(name);
     }
 }
 
@@ -172,7 +180,7 @@ async fn attempt(
     let mut body = json!({
         "model": model.name, "messages": sent, "stream": true, "stream_options": {"include_usage": true},
     });
-    think_fields(&mut body, model.think.as_ref());
+    ask_as(&mut body, model);
     let rid = format!(
         "basalt-{:x}-{m}",
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)

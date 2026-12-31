@@ -7,7 +7,7 @@ desktop app shows it as the Code Bench page; everything it does also works from 
 PYTHONPATH=codebench python3 -m codebench overview
 PYTHONPATH=codebench python3 -m codebench start --count 12 --model all
 PYTHONPATH=codebench python3 -m codebench start --count 15 --suite quixbugs --suite aider_polyglot=go,rust \
-  --model NAME=high,low --model OTHER
+  --model NAME=high,low --model OTHER --template NAME=default,vibe
 ```
 
 It needs Linux, Python 3.11, Docker and a running Basalt engine, and no Python packages.
@@ -25,9 +25,11 @@ It needs Linux, Python 3.11, Docker and a running Basalt engine, and no Python p
 5. `report/` writes `report.html`: its own data, styles, fonts and code in one file that opens without a network.
 
 A model can take a test at several thinking levels. Each level is a run of its own, and the report compares them like
-different models. `4-levels.js` adds what a higher level gained a model and what it cost.
+different models. The same goes for the chat templates that were added to Basalt: each level is then tested with each
+template, and `bridge.py` names it in every question. `4-variants.js` adds what a higher level or another template gained
+a model and what it cost.
 
-A report of several tests takes a model's tests at one level together, and the newest result of an exercise counts.
+A report of several tests takes a model's tests at one level and with one template together, and the newest result of an exercise counts.
 
 A result counts as "not judged" when the tools or Basalt failed rather than the model. `resume` tries those again.
 

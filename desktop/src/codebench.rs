@@ -1,6 +1,6 @@
 //! The Code Bench page: which models take which coding test, how far a running test is, and the reports of earlier ones.
 //! The tool in codebench/ does the work (host/codebench.rs); this holds what the page shows and what was chosen on it.
-use crate::state::*;
+use crate::{state::*, templates::OWN};
 use serde_json::{Value as V, json};
 use std::{collections::BTreeMap, time::Duration};
 
@@ -16,6 +16,8 @@ pub struct CodeBench {
     pub suites: BTreeMap<String, Vec<String>>,
     /// The ticked models, each with the thinking levels it is tested at. None when it has no levels to choose from.
     pub models: BTreeMap<String, Vec<String>>,
+    /// The chat templates a ticked model is tested with; without an entry only its own.
+    pub templates: BTreeMap<String, Vec<String>>,
     /// Which exercises are picked: the same number picks the same ones.
     pub set: u64,
     /// A report to open in the browser.
@@ -51,28 +53,47 @@ impl CodeBench {
     pub fn pause(&self) -> Duration {
         Duration::from_secs(if self.running().is_some() || self.view["away"].is_string() { 2 } else { 8 })
     }
-    /// Every model at every level chosen for it, in the page's order. A model without levels has an empty one.
-    pub fn picks(&self) -> Vec<(&str, &str)> {
+    /// The chat templates to choose from for a model, its own first. Empty when there is no other.
+    pub fn templates_of(&self, model: &str) -> Vec<&str> {
+        let row = list(&self.view["models"]).iter().find(|m| m["id"] == model);
+        let added: Vec<_> = row.map(|m| list(&m["templates"])).into_iter().flatten().map(text).collect();
+        if added.is_empty() { added } else { std::iter::once(OWN).chain(added).collect() }
+    }
+    pub fn uses_template(&self, model: &str, name: &str) -> bool {
+        self.templates.get(model).map_or(name == OWN, |all| all.iter().any(|t| t == name))
+    }
+    /// The templates a model is tested with. Its own, when none of the chosen ones is there any more.
+    fn chosen_templates(&self, model: &str) -> Vec<&str> {
+        let on: Vec<_> = self.templates_of(model).into_iter().filter(|t| self.uses_template(model, t)).collect();
+        if on.is_empty() { vec![OWN] } else { on }
+    }
+    /// Every model with every template at every level chosen for it, in the page's order: `(model, level, template)`.
+    /// The level is empty for a model without levels, and the template for the model's own.
+    pub fn picks(&self) -> Vec<(&str, &str, &str)> {
         let mut out = vec![];
         for model in list(&self.view["models"]) {
             let id = text(&model["id"]);
-            match self.models.get(id) {
-                Some(levels) if levels.is_empty() => out.push((id, "")),
-                Some(levels) => out.extend(levels.iter().map(|l| (id, l.as_str()))),
-                None => {}
+            let Some(levels) = self.models.get(id) else { continue };
+            for template in self.chosen_templates(id) {
+                let template = if template == OWN { "" } else { template };
+                if levels.is_empty() {
+                    out.push((id, "", template));
+                }
+                out.extend(levels.iter().map(|l| (id, l.as_str(), template)));
             }
         }
         out
     }
     /// Seconds for `count` exercises of each ticked suite on everything picked, going by earlier tests. None when a
-    /// model has not done one of the suites at that level yet.
+    /// model has not done one of the suites that way yet.
     pub fn estimate(&self, count: u64) -> Option<f64> {
         let mut total = 0.;
-        for (model, effort) in self.picks() {
+        for (model, effort, template) in self.picks() {
+            let asked = json!({"model":model,"effort":effort,"template":template});
             for suite in self.chosen_suites() {
                 let runs = self.sessions().iter().flat_map(|s| list(&s["status"]["runs"]));
                 let (done, seconds) = runs
-                    .filter(|r| r["suite"] == suite["id"] && r["model"] == model && text(&r["effort"]) == effort)
+                    .filter(|r| r["suite"] == suite["id"] && same_run(r, &asked))
                     .fold((0., 0.), |(n, t), r| (n + number(&r["done"]), t + number(&r["seconds"])));
                 if done < 1. {
                     return None;
@@ -83,11 +104,15 @@ impl CodeBench {
         (total > 0.).then_some(total)
     }
 }
-/// A test's runs with those of one model at one level taken together, whichever suite they are of.
+/// Whether two runs ask a model the same way: at one thinking level and with one chat template.
+pub fn same_run(a: &V, b: &V) -> bool {
+    ["model", "effort", "template"].into_iter().all(|k| text(&a[k]) == text(&b[k]))
+}
+/// A test's runs with those of one model asked one way taken together, whichever suite they are of.
 pub fn by_model(runs: &[V]) -> Vec<V> {
     let mut out: Vec<V> = vec![];
     for run in runs {
-        let Some(sum) = out.iter_mut().find(|r| r["model"] == run["model"] && r["effort"] == run["effort"]) else {
+        let Some(sum) = out.iter_mut().find(|r| same_run(r, run)) else {
             out.push(run.clone());
             continue;
         };
@@ -174,6 +199,16 @@ impl State {
             self.codebench.models.remove(id);
         }
     }
+    /// Test a ticked model with a chat template too, or no longer. The last one stays.
+    pub fn bench_template(&mut self, id: &str, name: &str) {
+        let b = &mut self.codebench;
+        let all: Vec<String> = b.templates_of(id).into_iter().map(str::to_owned).collect();
+        let on = |t: &String| b.uses_template(id, t) != (t == name);
+        let chosen: Vec<String> = all.into_iter().filter(on).collect();
+        if !chosen.is_empty() {
+            b.templates.insert(id.into(), chosen);
+        }
+    }
     pub fn tick_bench_suite(&mut self, id: &str) {
         if self.codebench.suites.remove(id).is_none() {
             self.codebench.suites.insert(id.into(), vec![]);
@@ -245,9 +280,18 @@ impl State {
             args.push("--suite".into());
             args.push(if languages.is_empty() { id.into() } else { format!("{id}={languages}") });
         }
-        for (id, effort) in b.picks() {
-            args.push("--model".into());
-            args.push(if effort.is_empty() { id.into() } else { format!("{id}={effort}") });
+        for id in list(&b.view["models"]).iter().map(|m| text(&m["id"])) {
+            let Some(levels) = b.models.get(id) else { continue };
+            for level in levels {
+                args.extend(["--model".into(), format!("{id}={level}")]);
+            }
+            if levels.is_empty() {
+                args.extend(["--model".into(), id.into()]);
+            }
+            let templates = b.chosen_templates(id);
+            if templates != [OWN] {
+                args.extend(["--template".into(), format!("{id}={}", templates.join(","))]);
+            }
         }
         self.codebench_do("Starting the test", json!(args), |_, _| {});
     }
@@ -339,16 +383,41 @@ mod tests {
         );
         assert_eq!(s.outbox.pop().unwrap()["args"], json!(["overview"]), "the page shows the test at once");
         s.bench_effort("A", "high");
-        assert_eq!(s.codebench.picks(), [("A", "low")]);
+        assert_eq!(s.codebench.picks(), [("A", "low", "")]);
         s.bench_effort("A", "low");
         assert!(s.codebench.picks().is_empty() && s.bench_blocked().is_some(), "a model without a level is left out");
         s.tick_bench_model("A");
         s.tick_bench_model("B");
-        assert_eq!(s.codebench.picks(), [("A", "high"), ("B", "")], "a ticked model starts at its own level");
+        assert_eq!(s.codebench.picks(), [("A", "high", ""), ("B", "", "")], "a ticked model starts at its own level");
         s.bench_language("poly", Some("go"));
         assert!(s.codebench.suites["poly"].is_empty(), "all of them is no filter");
         s.bench_language("elsewhere", Some("go"));
         assert_eq!(s.codebench.suites.len(), 2, "a suite that is not ticked has no languages");
+    }
+    #[test]
+    fn a_model_is_tested_with_every_template_chosen_for_it() {
+        let mut s = page(false);
+        s.tick_bench_model("B");
+        assert!(s.codebench.templates_of("A").is_empty(), "nothing to choose from");
+        s.codebench.view["models"][0]["templates"] = json!(["calm"]);
+        assert_eq!(s.codebench.templates_of("A"), [OWN, "calm"]);
+        s.bench_template("A", OWN);
+        assert_eq!(s.codebench.picks(), [("A", "high", "")], "one of them stays");
+        s.bench_template("A", "calm");
+        s.bench_effort("A", "low");
+        let ways = [("A", "high", ""), ("A", "low", ""), ("A", "high", "calm"), ("A", "low", "calm")];
+        assert_eq!(s.codebench.picks(), ways);
+        assert_eq!(s.codebench.estimate(10), None, "nothing is known of the other template");
+        s.start_codebench();
+        let args = s.outbox.pop().unwrap()["args"].clone();
+        assert_eq!(
+            list(&args)[7..],
+            json!(["--model", "A=high", "--model", "A=low", "--template", "A=default,calm"]).as_array().unwrap()[..]
+        );
+        s.codebench.view["models"][0]["templates"] = json!([]);
+        assert_eq!(s.codebench.picks().len(), 2, "a template that is gone is not tested");
+        let run = |template: V| json!({"model":"A","effort":"low","template":template});
+        assert_eq!(by_model(&[run(V::Null), run(json!("calm")), json!({"model":"A","effort":"low"})]).len(), 2);
     }
     #[test]
     fn a_start_that_cannot_work_says_why() {

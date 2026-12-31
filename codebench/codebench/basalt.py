@@ -64,6 +64,7 @@ def models():
             "bytes": file.stat().st_size if own and file.is_file() else 0,
             "context": m.get("context_length"), "kv": (m.get("basalt") or {}).get("kv"),
             "efforts": reasoning.get("supported_efforts") or [], "effort": reasoning.get("default_effort"),
+            "templates": (m.get("chat_templates") or {}).get("names") or [],
         })
     return out
 

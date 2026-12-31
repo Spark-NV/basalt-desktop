@@ -275,6 +275,30 @@ class Sealed(Home):
         self.assertEqual((self.bridge.calls[0]["reply"], self.bridge.calls[0]["tokens"]), ("Hi", 2))
         self.assertIsNone(self.bridge.live)
 
+    def test_the_template_of_a_run_is_named_in_every_question(self):
+        sent = []
+
+        class Connection:
+            def __init__(self, *_, **__):
+                pass
+
+            def request(self, method, path, body, headers):
+                sent.append(json.loads(body))
+                raise OSError("enough")
+
+            def close(self):
+                pass
+
+        with mock.patch.object(bridge.http.client, "HTTPConnection", Connection):
+            for template in ("vibe", None):
+                asked = bridge.Bridge(self.home / "s", "M", template)
+                self.addCleanup(asked.close)
+                for body in ({"model": "M"}, {"model": "M", "chat_template_kwargs": {"enable_thinking": False}}):
+                    with self.assertRaises(OSError):
+                        asked._stream(body, {})
+        self.assertEqual([b.get("chat_template_kwargs") for b in sent], [
+            {"template": "vibe"}, {"enable_thinking": False, "template": "vibe"}, None, {"enable_thinking": False}])
+
     def test_a_restart_of_basalt_is_waited_out(self):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -321,6 +345,13 @@ class Reports(Home):
             s.save(info)
         self.assertEqual([r["effort"] for r in report.gather([named, older])[0]["runs"]], ["low", "high"])
 
+    def test_templates_stay_apart_and_an_older_test_counts_as_the_models_own(self):
+        named, older = self.session(), self.session("t2")
+        info = named.info
+        info["runs"][0]["template"] = "vibe"
+        named.save(info)
+        self.assertEqual([r["template"] for r in report.gather([named, older])[0]["runs"]], ["vibe", None])
+
     def test_suites_of_one_test_stay_apart_even_where_exercises_share_a_name(self):
         s = self.session()
         info = s.info
@@ -364,8 +395,11 @@ class Commands(Home):
         self.assertIn("no test called", self.run_json("delete", "t1")["error"])
 
     def test_a_model_can_be_named_with_its_thinking_level(self):
-        self.assertEqual(cli.entries(["A=low", "B"]), [{"model": "A", "effort": "low"}, {"model": "B", "effort": None}])
-        self.assertEqual(cli.entries(["A=high,low"]), [{"model": "A", "effort": e} for e in ("high", "low")])
+        self.assertEqual(cli.entries(["A=low", "B"]), [
+            {"model": "A", "effort": "low", "template": None}, {"model": "B", "effort": None, "template": None}])
+        both = cli.entries(["A=high,low", "B"], ["A=default,vibe"])
+        self.assertEqual([(e["model"], e["effort"], e["template"]) for e in both], [
+            ("A", "high", None), ("A", "low", None), ("A", "high", "vibe"), ("A", "low", "vibe"), ("B", None, None)])
 
     def test_every_level_of_a_model_is_a_run_of_its_own(self):
         found = {name: mock.Mock(info={"id": name, "name": name, "tries": 2}) for name in ("poly", "tiny")}
@@ -386,6 +420,20 @@ class Commands(Home):
             self.assertEqual((len(many.tasks("tiny")), many.info["count"]), (2, 7))
             with self.assertRaisesRegex(ValueError, "high, low"):
                 engine.new_session([("poly", None)], 1, [{"model": "A", "effort": "max"}])
+
+    def test_every_template_of_a_model_is_a_run_of_its_own(self):
+        suite = mock.Mock(info={"id": "poly", "name": "Poly", "tries": 2})
+        suite.tasks.return_value = [{"id": "go/a", "language": "go"}]
+        models = [{"id": "A", "efforts": ["high"], "effort": "high", "templates": ["vibe"]}]
+        with mock.patch.object(suites, "get", lambda _: suite), mock.patch.object(basalt, "models", lambda: models), \
+                mock.patch.object(basalt, "hardware", dict):
+            session = engine.new_session([("poly", None)], 1, cli.entries(["A"], ["A=default,vibe"]))
+            self.assertEqual([(r["key"], r["template"]) for r in session.info["runs"]],
+                             [("A-high-poly", None), ("A-high-vibe-poly", "vibe")])
+            told = engine.Progress(session, session.info).data["runs"]
+            self.assertEqual([r["template"] for r in told], [None, "vibe"])
+            with self.assertRaisesRegex(ValueError, "default, vibe"):
+                engine.new_session([("poly", None)], 1, cli.entries(["A"], ["A=gone"]))
 
     def test_a_closed_basalt_is_said_plainly(self):
         (self.home / "basalt_config.json").write_text('{"server": {"port": 9}}')

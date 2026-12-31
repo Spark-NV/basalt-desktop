@@ -68,6 +68,8 @@ requests while blocked. A failed update keeps the machine blocked.
 | PUT /m/v1/config | `{text, revision?}` | validates, keeps the previous file in history, writes; `{kept, revision}`. 409 `{error, revision}` when `revision` is not the file's any more |
 | GET /m/v1/config/history | | `[{id, time, size}]` |
 | GET /m/v1/config/history/{id} | | `{id, text, diff, revision}` (diff to the current file, whose revision it is) |
+| POST /m/v1/templates | `{dialect, source}` | adds a chat template for the models of an engine dialect, from a Hugging Face address or a `.jinja` file on that machine; `{name}`. The engine lists what it can use as `chat_templates` in `/v1/models` |
+| DELETE /m/v1/templates | `{dialect, name}` | removes one that was added; `{removed}` |
 | POST /m/v1/config/rollback | `{id, revision?}` | restores that version (itself kept in history); `{restored, kept, revision}`. 409 like PUT |
 | GET /m/v1/recommend | | `{setups[{title, measured, where, entry, fit, in_use_gib?}]}` for this machine; `in_use_gib` is what other programs hold on the card of a setup that would start without them |
 | GET /m/v1/server | | `{state: stopped|starting|running|failed, port, pid, launched_packs?, engine, health, error, command}`; `command` is the running engine's command line |

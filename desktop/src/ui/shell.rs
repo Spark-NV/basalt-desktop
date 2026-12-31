@@ -111,7 +111,7 @@ pub fn plain_control(name: &'static str, title: impl Into<SharedString>) -> Div 
 pub fn button(cx: &Cx, title: &'static str, f: impl Fn(&mut State) + 'static) -> Stateful<Div> {
     action(cx, title, control("", title).border_1().border_color(rgb(0x333539)), f)
 }
-pub fn compact_button(title: &'static str, primary: bool) -> Div {
+pub fn compact_button(title: impl Into<SharedString>, primary: bool) -> Div {
     let face = row()
         .flex_none()
         .justify_center()
@@ -120,7 +120,7 @@ pub fn compact_button(title: &'static str, primary: bool) -> Div {
         .font_family("BasaltMedium")
         .text_size(px(13.))
         .line_height(px(20.))
-        .child(title);
+        .child(title.into());
     if primary {
         face.px(px(12.75))
             .bg(rgb(ACCENT))
@@ -334,6 +334,20 @@ pub(super) fn is_menu(mode: &str) -> bool {
             | "engine-model-menu"
             | "select-menu"
     )
+}
+
+/// A choice among a few: the picked one stands on a lighter ground.
+pub(super) fn chip(cx: &Cx, id: String, title: String, on: bool, f: impl Fn(&mut State) + 'static) -> Stateful<Div> {
+    let face = row()
+        .flex_none()
+        .h(px(28.))
+        .px(px(11.))
+        .rounded(px(6.))
+        .when(on, |d| d.bg(rgb(HOVER)))
+        .when(!on, |d| d.hover(|d| d.bg(rgb(0x1e1f23))))
+        .child(label(title, 13., if on { 0xe9eaec } else { SOFT }).when(on, |d| d.font_family("BasaltMedium")));
+    let id = SharedString::from(id);
+    action(cx, id.clone(), face, f).debug_selector(move || id.to_string())
 }
 
 pub(super) fn number_field(input: Entity<Input>, width: f32, bg: u32) -> Div {

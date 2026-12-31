@@ -165,6 +165,15 @@ impl State {
             }
         });
     }
+    /// The engine's own rows of its models; none while it has not answered.
+    pub(crate) fn engine_rows(&self) -> &[V] {
+        list(&self.composer.rows)
+    }
+    /// Ask for the rows again, when something in them changed that the status does not tell.
+    pub fn reread_engine_models(&mut self) {
+        self.composer.roster = V::Null;
+        self.sync_engine_models();
+    }
     pub(crate) fn clear_engine_models(&mut self) {
         self.composer.generation += 1;
         self.composer.rows = V::Null;

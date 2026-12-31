@@ -122,6 +122,7 @@ pub struct State {
     pub setup: Setup,
     pub bench: crate::benchmark::Benchmark,
     pub codebench: crate::codebench::CodeBench,
+    pub templates: crate::templates::Templates,
     pub addons: crate::addons::Addons,
     pub mcp: crate::mcp::Mcp,
     pub plugins: crate::plugins::Plugins,

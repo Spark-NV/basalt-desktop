@@ -13,9 +13,12 @@ use tokio_util::sync::CancellationToken;
 
 use super::config::{Config, Protocol, Reach, SignIn, Timeout};
 use super::oauth::{Login, Logins};
+use super::prompts::Prompt;
+use super::servers::Listing;
 use super::stdio::{Event, Launch, Prepare, Program};
 use super::tools::Tool;
 use super::web::{self, Web};
+use crate::skills::served;
 
 const STARTUP: Duration = Duration::from_secs(30);
 const CATALOG: Duration = Duration::from_secs(30);
@@ -32,6 +35,8 @@ const PAGES: usize = 100;
 const WAITS: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
 /// The code for headers that do not say the same as the message.
 const HEADERS: i64 = -32020;
+/// What a server may have lists of, and tell when they change. A list of skills changes with that of the documents.
+const KINDS: [&str; 3] = ["tools", "prompts", "resources"];
 /// How long to wait before listening for changes again, doubled each time.
 const LISTEN_AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
 
@@ -129,7 +134,7 @@ struct Shared {
     root: PathBuf,
     /// Those of the calls that run, the latest last.
     askers: Mutex<Vec<(i64, Arc<dyn Asker>)>>,
-    /// The list of tools changed.
+    /// The list of tools, prompts or documents changed.
     changed: Arc<Notify>,
 }
 
@@ -228,7 +233,7 @@ impl Shared {
             return;
         };
         let Some(id) = m.get("id").cloned() else {
-            if method == "notifications/tools/list_changed" {
+            if KINDS.iter().any(|k| method == format!("notifications/{k}/list_changed")) {
                 self.changed.notify_one();
             }
             return;
@@ -290,7 +295,7 @@ fn info() -> Value {
     json!({"name": "basalt", "title": "Basalt", "version": env!("CARGO_PKG_VERSION")})
 }
 fn abilities(modern: bool) -> Value {
-    let mut c = json!({"elicitation": {"form": {}, "url": {}}});
+    let mut c = json!({"elicitation": {"form": {}, "url": {}}, "extensions": {served::EXTENSION: {}}});
     if !modern {
         c["roots"] = json!({});
     }
@@ -456,8 +461,10 @@ impl Client {
     fn told(&mut self, v: &Value) {
         self.capabilities = v["capabilities"].clone();
         self.instructions = v["instructions"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-        if self.modern && self.capabilities["tools"]["listChanged"] == true {
-            tokio::spawn(follow(self.shared.clone()));
+        let tells = KINDS.iter().filter(|k| self.capabilities[**k]["listChanged"] == true);
+        let wanted: Map<_, _> = tells.map(|k| (format!("{k}ListChanged"), json!(true))).collect();
+        if self.modern && !wanted.is_empty() {
+            tokio::spawn(follow(self.shared.clone(), wanted.into()));
         }
     }
 
@@ -492,7 +499,7 @@ impl Client {
         self.shared.closed()
     }
 
-    /// Told when the server says that its tools changed.
+    /// Told when the server says that what it offers changed.
     pub fn changes(&self) -> Arc<Notify> {
         self.shared.changed.clone()
     }
@@ -541,6 +548,54 @@ impl Client {
             web.mirror(marks);
         }
         Ok(tools)
+    }
+
+    /// Everything it offers. What `before` had stays where a list cannot be read now; without its tools it is of no use.
+    pub async fn listing(&self, before: &Listing) -> Result<Listing, Fault> {
+        let (tools, prompts, skills) = tokio::join!(self.tools(), self.prompts(), self.skills());
+        Ok(Listing {
+            tools: tools?,
+            instructions: self.instructions.clone(),
+            resources: self.has("resources"),
+            prompts: prompts.unwrap_or_else(|_| before.prompts.clone()),
+            skills: skills.unwrap_or_else(|_| before.skills.clone()),
+        })
+    }
+
+    async fn prompts(&self) -> Result<Vec<Prompt>, Fault> {
+        if !self.has("prompts") {
+            return Ok(vec![]);
+        }
+        Ok(self.list("prompts/list", "prompts").await?.iter().filter_map(Prompt::read).collect())
+    }
+
+    pub async fn prompt(&self, name: &str, args: &Value, asker: Arc<dyn Asker>) -> Result<Value, Fault> {
+        self.asking("prompts/get", json!({"name": name, "arguments": args}), asker).await
+    }
+
+    fn has_skills(&self) -> bool {
+        self.has("resources") && self.capabilities["extensions"][served::EXTENSION].is_object()
+    }
+
+    /// The skills it lists, as it lists them.
+    async fn skills(&self) -> Result<Vec<Value>, Fault> {
+        if self.has_skills() {
+            self.list("skills/list", "skills").await
+        } else {
+            Ok(vec![])
+        }
+    }
+
+    /// The skill at `uri`, which it may not list.
+    pub async fn skill(&self, uri: &str) -> Result<Value, Fault> {
+        if !self.has_skills() {
+            return Err(Fault::Other(format!("MCP server \"{}\" does not offer skills", self.shared.name)));
+        }
+        let mut v = self.again("skills/get", json!({"uri": uri}), ms(self.timeout.catalog, CATALOG)).await?;
+        match v["skill"].take() {
+            s if s["uri"] == uri => Ok(s),
+            _ => Err(Fault::Other("The server sent an invalid answer to skills/get".into())),
+        }
     }
 
     /// What there is to read: `{resources, templates}`. Not every server that has resources has templates.
@@ -615,10 +670,10 @@ impl Drop for Asking<'_> {
 }
 
 /// Hold the request on which a server of the newest revision tells of changes, and ask again when it ends.
-async fn follow(shared: Arc<Shared>) {
+async fn follow(shared: Arc<Shared>, wanted: Value) {
     let mut wait = LISTEN_AGAIN.0;
     loop {
-        let params = json!({"_meta": context(), "notifications": {"toolsListChanged": true}});
+        let params = json!({"_meta": context(), "notifications": wanted});
         let over = shared.over.clone();
         let ended = tokio::select! {
             r = shared.request("subscriptions/listen", params, None) => r,

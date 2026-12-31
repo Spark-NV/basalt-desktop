@@ -423,6 +423,8 @@ pub fn pictures(turns: &[Value]) -> usize {
 }
 
 async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
+    let asks = !b.resume && b.answer.is_none() && b.agent != "salty";
+    let skill = if asks { crate::commands::started(&app, &id, &b.text).await? } else { Value::Null };
     let mut registration = app.replies.lock().unwrap();
     let replies =
         registration.as_mut().ok_or_else(|| Bad(StatusCode::SERVICE_UNAVAILABLE, "Agent is closing".into()))?;
@@ -457,7 +459,7 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
         }
         return Ok(Json(view_head(&app, &s)));
     }
-    let new = if b.resume { None } else { Some(question(&app, &s, &b)?) };
+    let new = if b.resume { None } else { Some(question(&app, &s, &b, skill)?) };
     // a message written while questions of the model are open is the answer to them, and goes before what waits
     let open = if b.resume { vec![] } else { s.turns.read(crate::ask::open) };
     let asked = s.turns.read(|t| open.iter().map(|i| (*i, t[*i].clone())).collect::<Vec<_>>());
@@ -478,8 +480,11 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
 }
 
 /// The question as it waits for a reply, refused when the chat would hold more pictures than one request takes.
-fn question(app: &App, s: &Sess, b: &Send) -> Result<Waiting, Bad> {
+fn question(app: &App, s: &Sess, b: &Send, skill: Value) -> Result<Waiting, Bad> {
     let mut q = json!({"role": "user", "content": b.text});
+    if !skill.is_null() {
+        q["skill"] = skill;
+    }
     if b.agent == "work" {
         q["mode"] = json!(b.mode);
     }
@@ -622,7 +627,14 @@ async fn output(State(app): S, Path((id, name)): Path<(String, String)>, Query(q
 }
 
 /// Change a message that waits: its words, its place, that it is held while the user edits it, or "Send now".
-async fn change_queued(State(app): S, Path((id, message)): Path<(String, String)>, Json(b): Json<queue::Change>) -> R {
+async fn change_queued(
+    State(app): S,
+    Path((id, message)): Path<(String, String)>,
+    Json(mut b): Json<queue::Change>,
+) -> R {
+    if let Some(text) = &b.text {
+        b.skill = crate::commands::started(&app, &id, text).await?;
+    }
     let s = session(&app, &id)?;
     let now = b.now;
     s.turns.queue(|q| q.change(&message, b)).map_err(refused)?;

@@ -33,6 +33,13 @@ fn page(cx: &mut TestAppContext, servers: V) -> (Entity<Desktop>, &mut VisualTes
     (view, cx)
 }
 
+#[test]
+fn a_server_says_what_it_has() {
+    let one = json!([{}]);
+    assert_eq!(super::offers(&json!({"tools":[{},{}],"skills":one,"prompts":one})), "2 tools, 1 skill, 1 command");
+    assert_eq!(super::offers(&json!({"tools":[]})), "");
+}
+
 #[gpui::test]
 fn servers_are_added_switched_and_their_tools_allowed(cx: &mut TestAppContext) {
     let tool = json!({"name":"look","title":"Look","description":"Looks","read_only":true,"allowed":false});

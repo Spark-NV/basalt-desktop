@@ -76,7 +76,10 @@ impl Waiting {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct Change {
-    text: Option<String>,
+    pub text: Option<String>,
+    /// What the new text starts on an MCP server.
+    #[serde(skip)]
+    pub skill: Value,
     held: Option<bool>,
     /// Its new place among the messages the user sees.
     at: Option<usize>,
@@ -157,6 +160,7 @@ impl Queue {
                 return Err("Write a message, or delete it.".into());
             }
             w.turn["content"] = json!(text);
+            w.turn["skill"] = c.skill;
         }
         w.held = c.held.unwrap_or(w.held);
         if c.now {

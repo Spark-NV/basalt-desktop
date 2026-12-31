@@ -11,6 +11,8 @@ use basalt_addons::mcp::config::pasted;
 use basalt_addons::mcp::oauth::came_back;
 use basalt_addons::mcp::servers::{Listing, Servers, Status, Want};
 use basalt_addons::mcp::tools::{self, Part, Tool};
+use basalt_addons::skills::guidance;
+use basalt_addons::skills::served::{path, Served};
 use basalt_addons::store::Added;
 use base64::Engine;
 use futures_util::future::BoxFuture;
@@ -34,7 +36,7 @@ const SOON: std::time::Duration = std::time::Duration::from_millis(400);
 const TRIES: usize = 5;
 
 /// A server as it is started for a chat in `project`.
-fn want(app: &App, server: &Added, project: Option<&Path>) -> Want {
+pub fn want(app: &App, server: &Added, project: Option<&Path>) -> Want {
     Want {
         name: server.name.clone(),
         config: server.config.clone(),
@@ -84,7 +86,7 @@ impl Offered {
         for server in app.addons.servers().into_iter().filter(|s| s.on) {
             let want = want(app, &server, project);
             if let Some(listing) = app.addons.running.listing(&want.name, &want.dir, &want.config) {
-                let Listing { tools, instructions, resources } = &*listing;
+                let Listing { tools, instructions, resources, .. } = &*listing;
                 out.tools
                     .extend(tools.iter().map(|t| (tools::name(&server.name, &t.name), server.name.clone(), t.clone())));
                 out.resources |= resources;
@@ -239,6 +241,14 @@ impl Place<'_> {
     async fn read(&self, project: Option<&Path>, args: &Value) -> Result<String, String> {
         let need = |k: &str| args[k].as_str().ok_or_else(|| format!("{} needs \"{k}\"", tools::READ_RESOURCE));
         let (app, server, uri) = (&self.ctx.app, self.server(need("server")?)?, need("uri")?);
+        // the path of a skill's file is Basalt's own, and no address on the server
+        let skill = path(uri).and_then(|(id, _)| crate::served::skills(app, project).into_iter().find(|s| s.id == id));
+        if let Some(s) = skill {
+            return Err(format!(
+                "{uri} is a file of skill {}, not an MCP resource. Read it with the read tool at that exact path.",
+                s.id
+            ));
+        }
         let v = app.addons.running.read(want(app, &server, project), uri, self.asker()).await?;
         Ok(self.shown(tools::contents(&v)))
     }
@@ -453,6 +463,12 @@ fn view(app: &App) -> Value {
     let one = |s: &Added| {
         let listing = running.listing(&s.name, running.home(), &s.config);
         let tools: Vec<&Tool> = listing.iter().flat_map(|l| &l.tools).collect();
+        let skills = listing.as_ref().map(|l| running.skills(&s.name, l)).unwrap_or_default();
+        let about = |s: &Served| json!({"name": s.id, "description": s.description});
+        let told: Vec<_> = skills.iter().map(Served::told).collect();
+        let listed = guidance(told.iter()).map_or(0, |g| g.len());
+        let prompts = listing.iter().flat_map(|l| &l.prompts);
+        let prompts = prompts.map(|p| json!({"name": p.command(&s.name), "description": p.description}));
         let size: usize = tools.iter().map(|t| t.told(&s.name).to_string().len()).sum();
         let said = listing.as_ref().and_then(|l| l.instructions.as_ref()).map_or(0, String::len);
         let (state, error) = match running.status(&s.name) {
@@ -468,7 +484,8 @@ fn view(app: &App) -> Value {
                 "allowed": s.allow.contains(&t.name)})
         };
         json!({"name": s.name, "on": s.on, "runs": s.config.runs(), "given": s.config.given(), "state": state,
-            "remote": s.config.is_remote(), "signed_in": running.is_signed_in(&s.name), "error": error, "tools": tools.iter().map(told).collect::<Vec<_>>(), "size": size + said})
+            "remote": s.config.is_remote(), "signed_in": running.is_signed_in(&s.name), "error": error, "tools": tools.iter().map(told).collect::<Vec<_>>(), "size": size + said + listed,
+            "skills": skills.iter().map(about).collect::<Vec<_>>(), "prompts": prompts.collect::<Vec<_>>()})
     };
     let mut offered = app.addons.offered(None);
     for f in app.work.folders() {

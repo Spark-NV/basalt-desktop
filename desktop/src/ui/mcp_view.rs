@@ -25,6 +25,23 @@ fn runs(server: &V) -> Div {
         .when(!given.is_empty(), |d| d.child(wrapped(format!("With {given}"), DIM)))
 }
 
+/// What a server has, in a few words; empty when it has nothing.
+fn offers(server: &V) -> String {
+    let kinds = [("tools", "tool"), ("skills", "skill"), ("prompts", "command")];
+    let counts = kinds.map(|(k, one)| (list(&server[k]).len(), one)).into_iter().filter(|(n, _)| *n > 0);
+    counts.map(|(n, one)| format!("{n} {one}{}", if n == 1 { "" } else { "s" })).collect::<Vec<_>>().join(", ")
+}
+
+/// A skill or a prompt of a server, which the user starts with a slash.
+fn started_by_name(x: &V, kind: &'static str) -> Div {
+    let words = col()
+        .flex_1()
+        .min_w_0()
+        .child(mono(format!("/{}", text(&x["name"])), FG).truncate())
+        .child(wrapped(text(&x["description"]).to_owned(), SOFT).line_clamp(2));
+    row().w_full().pl(px(14.)).gap(px(16.)).child(words).child(label(kind, 13., DIM).flex_none())
+}
+
 impl Desktop {
     /// Open the page of a sign-in, and look at the servers again while the page shows one that starts or waits.
     pub(super) fn sync_mcp(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -94,11 +111,7 @@ impl Desktop {
     fn mcp_row(&self, server: &V, cx: &Cx) -> Div {
         let name = text(&server["name"]).to_owned();
         let (on, busy, open) = (server["on"] == true, self.s.mcp.busy, self.s.mcp.open == name);
-        let tools = list(&server["tools"]);
-        let count = match tools.len() {
-            1 => "1 tool".to_owned(),
-            n => format!("{n} tools"),
-        };
+        let (tools, count) = (list(&server["tools"]), offers(server));
         let state = match text(&server["state"]) {
             _ if !on => wrapped("Off", DIM),
             "failed" => wrapped(text(&server["error"]).to_owned(), RED),
@@ -108,8 +121,8 @@ impl Desktop {
                 "Finish in your browser. If it ends at a page that does not load, paste that page's address below.",
                 AMBER,
             ),
-            "off" if tools.is_empty() => wrapped("Starts with your next message", SOFT),
-            _ if tools.is_empty() => wrapped("It has no tools", SOFT),
+            "off" if count.is_empty() => wrapped("Starts with your next message", SOFT),
+            _ if count.is_empty() => wrapped("It offers nothing Basalt can use", SOFT),
             _ => wrapped(format!("{count}, about {} tokens of every chat", tokens(server)), SOFT),
         };
         let words = col().flex_1().min_w_0().child(line_name(name.clone())).child(state).child(runs(server));
@@ -142,13 +155,16 @@ impl Desktop {
             .when(!busy && server["signed_in"] == true && server["state"] != "signing", |d| {
                 d.child(small(cx, id("sign-out"), "Sign out", of(State::sign_out_mcp)))
             })
-            .when(!tools.is_empty(), |d| {
-                d.child(small(cx, id("tools"), if open { "Hide tools" } else { "Tools" }, of(State::show_mcp)))
+            .when(!count.is_empty(), |d| {
+                d.child(small(cx, id("tools"), if open { "Hide" } else { "Show" }, of(State::show_mcp)))
             })
             .when(!on && !busy, |d| d.child(small(cx, id("remove"), "Remove", of(State::remove_mcp))))
             .child(switch.flex_none());
         let head = row().w_full().items_start().gap(px(16.)).child(words).child(buttons);
         let shown = tools.iter().filter(|_| open).map(|t| self.mcp_tool(&name, t, cx));
+        let more = [("skills", "Skill"), ("prompts", "Command")].into_iter().filter(|_| open);
+        let more = more.flat_map(|(k, kind)| list(&server[k]).iter().map(move |x| started_by_name(x, kind)));
+        let shown = shown.chain(more);
         line_card().child(col().flex_1().min_w_0().gap(px(10.)).child(head).children(shown))
     }
 

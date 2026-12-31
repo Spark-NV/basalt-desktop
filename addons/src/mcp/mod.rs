@@ -3,6 +3,7 @@
 pub mod client;
 pub mod config;
 pub mod oauth;
+pub mod prompts;
 pub mod servers;
 pub mod stdio;
 pub mod tools;

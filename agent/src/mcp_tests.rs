@@ -13,13 +13,13 @@ use crate::settings::Settings;
 const SERVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../addons/src/mcp/test_server.py");
 
 /// The test server, on and started for the project of the rig.
-async fn server(r: &Rig, how: &str) {
+pub async fn server(r: &Rig, how: &str) {
     r.app.addons.add_servers(pasted(&format!("python3 '{SERVER}' {how}")).unwrap()).unwrap();
     r.app.addons.switch_server("test_server", true).await.unwrap();
     work(r, false);
     until(r, |r| work(r, false).tools.iter().any(|t| t["function"]["name"] == "test_server_echo")).await;
 }
-async fn until(r: &Rig, f: impl Fn(&Rig) -> bool) {
+pub async fn until(r: &Rig, f: impl Fn(&Rig) -> bool) {
     for _ in 0..300 {
         if f(r) {
             return;
@@ -28,11 +28,11 @@ async fn until(r: &Rig, f: impl Fn(&Rig) -> bool) {
     }
     panic!("it never came");
 }
-fn work(r: &Rig, pictures: bool) -> Agent {
+pub fn work(r: &Rig, pictures: bool) -> Agent {
     let f = r.app.work.add(r.dir.path().to_str().unwrap()).unwrap();
     equip(&r.app, Some(agents::work(&f, "box", pictures, &Settings::default())), Some(&f.path), pictures).unwrap()
 }
-fn says(r: &Rig, calls: &[(&str, &str, &str)]) {
+pub fn says(r: &Rig, calls: &[(&str, &str, &str)]) {
     r.script.lock().unwrap().0 = vec![text_reply("done"), call_reply(calls)];
 }
 /// Run the reply, deciding each card the user gets; answers the cards.

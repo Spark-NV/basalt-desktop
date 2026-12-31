@@ -102,8 +102,7 @@ pub fn chars_of(t: &Value) -> usize {
     let calls: usize = t["tool_calls"]
         .as_array()
         .map_or(0, |c| c.iter().map(|c| text(&c["function"]["arguments"]) + text(&c["function"]["name"])).sum());
-    let skill = crate::addons::started(t).map_or(0, str::len);
-    text(&t["content"]) + skill + files + calls
+    text(&t["content"]) + text(&t["skill"]["text"]) + files + calls
 }
 
 fn tokens_of(chars: usize) -> u64 {

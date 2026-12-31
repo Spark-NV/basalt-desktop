@@ -1,8 +1,8 @@
 # Add-ons
 
 Skills, MCP servers and web pages for the models of Basalt Desktop. The engine is this crate; the Agent offers it to a
-model (`agent/src/addons.rs`, `agent/src/mcp.rs`, `agent/src/webpage.rs`), and the app shows it on the Add-ons page
-(`desktop/src/addons.rs`, `desktop/src/mcp.rs`, `desktop/src/ui/addons_view.rs`, `desktop/src/ui/mcp_view.rs`).
+model (`agent/src/addons.rs`, `commands.rs`, `mcp.rs`, `served.rs`, `webpage.rs`), and the app shows it on the
+Add-ons page (`desktop/src/addons.rs`, `mcp.rs`, `ui/addons_view.rs`, `ui/mcp_view.rs`).
 
 [opencode](https://github.com/anomalyco/opencode) is the reference: what is found, how it is offered to the model and
 what a call answers follow its source, written here in Rust. Each file names the part it follows, and its tests carry
@@ -41,6 +41,12 @@ HTTP. The client is in `src/mcp`:
 - `client.rs` speaks the protocol: revision 2026-07-28, and with older servers 2025-11-25 back to 2024-10-07
 - `servers.rs` keeps the servers running, starts one again when it ended, and remembers its tools in `mcp-tools.json`
 - `tools.rs` is what a model gets: names, descriptions, instructions, and the text of an answer
+- `prompts.rs` is what the user starts as `/server:prompt`, with the words after it as the arguments in their order
+- `../skills/served.rs` is the skills of a server, called `server:skill`
+
+The skills of a server come with it when it is on. A model is told of them like of any other, and reads their files at
+`skill://server:skill/file`. A file counts only when its size and digest are those the server listed. A skill that does
+not list its files is left out.
 
 What Basalt does its own way:
 
@@ -55,7 +61,7 @@ What Basalt does its own way:
 - A question of a server shows as cards, one for each field.
 - One picture of an answer goes to the model; the others are saved as files.
 
-Prompts of servers, opencode's Code Mode, and servers that only speak the old HTTP with SSE are left out.
+opencode's Code Mode, and servers that only speak the old HTTP with SSE are left out.
 
 ## Web pages
 

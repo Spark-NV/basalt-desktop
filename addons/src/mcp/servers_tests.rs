@@ -1,5 +1,3 @@
-use serde_json::json;
-
 use super::super::config::{Protocol, Reach};
 use super::super::tools::{answer, contents, Part};
 use super::*;
@@ -205,4 +203,50 @@ async fn a_changed_server_starts_anew_and_a_stopped_one_is_gone() {
     assert!(matches!(w.status(), Status::Failed(_)));
     w.servers.stop(Some("test")).await;
     assert_eq!(w.status(), Status::Off);
+}
+
+#[tokio::test]
+async fn skills_are_read_once_checked_and_follow_the_servers_list() {
+    let w = world();
+    let want = w.want("skilled");
+    w.servers.start(want.clone(), true).await.unwrap();
+    let skills = || w.servers.skills("test", &w.servers.listing("test", &want.dir, &want.config).unwrap());
+    let deploy = skills().remove(0);
+    assert_eq!(
+        (deploy.id.as_str(), w.asked("resources/read")),
+        ("test:deploy", 0),
+        "no file is read before it is used"
+    );
+    let file = deploy.file("scripts/run.sh").unwrap();
+    for _ in 0..2 {
+        assert_eq!(*w.servers.skill_file(want.clone(), file).await.unwrap(), b"echo one\necho two\n");
+    }
+    assert_eq!(w.asked("resources/read"), 1);
+    // one it does not list
+    let hidden = w.servers.skill(want.clone(), "skill://hidden/SKILL.md").await.unwrap();
+    assert_eq!((hidden.id.as_str(), skills().len()), ("test:hidden", 2));
+    assert!(w.servers.skill(want.clone(), "skill://none/SKILL.md").await.is_err());
+    std::fs::write(w.dir.path().join("changed"), "").unwrap();
+    let e = w.servers.skill_file(want.clone(), deploy.file("SKILL.md").unwrap()).await.unwrap_err();
+    assert!(e.ends_with("it changed"), "{e}");
+    w.call(&want, "grow", json!({})).await.unwrap();
+    until("the list is empty", || skills().is_empty()).await;
+    // a server without them is not asked
+    let w = world();
+    w.servers.start(w.want("legacy"), true).await.unwrap();
+    assert_eq!((w.asked("skills/list"), w.asked("prompts/list")), (0, 0));
+}
+
+#[tokio::test]
+async fn prompts_are_listed_and_answer_their_words() {
+    let w = world();
+    let want = w.want("skilled");
+    w.servers.start(want.clone(), true).await.unwrap();
+    let listing = w.servers.listing("test", &want.dir, &want.config).unwrap();
+    assert_eq!(
+        (listing.prompts[0].command("test"), listing.prompts[0].usage()),
+        ("test:review".into(), "<path> [focus]".into())
+    );
+    let v = w.servers.prompt(want, "review", &json!({"path": "a.rs"})).await.unwrap();
+    assert_eq!(super::super::prompts::text(&v), r#"Review {"path": "a.rs"}"#);
 }

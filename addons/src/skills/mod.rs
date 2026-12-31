@@ -4,6 +4,7 @@
 mod find;
 mod markdown;
 pub mod remote;
+pub mod served;
 
 use std::path::{Path, PathBuf};
 
@@ -43,14 +44,18 @@ impl Skill {
     /// The skill as a model gets it, whether it loaded it or the user started it.
     pub fn text(&self) -> String {
         let files = if self.owns_folder() { find::files(self.folder(), FILES_SHOWN) } else { vec![] };
-        let files: String = files.iter().map(|f| format!("<file>{}</file>\n", f.display())).collect();
-        format!(
-            "<skill_content name=\"{name}\">\n# Skill: {name}\n\n{}\n\nBase directory for this skill: {}\nRelative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.\nNote: file list is sampled.\n\n<skill_files>\n{files}</skill_files>\n</skill_content>",
-            self.content.trim(),
-            self.folder().display(),
-            name = self.name,
-        )
+        let files = files.iter().map(|f| f.display().to_string());
+        shown(&self.name, &self.content, &self.folder().display().to_string(), files)
     }
+}
+
+/// A skill as a model gets it: its instructions, then where its files are.
+fn shown(name: &str, content: &str, folder: &str, files: impl Iterator<Item = String>) -> String {
+    let files: String = files.map(|f| format!("<file>{f}</file>\n")).collect();
+    format!(
+        "<skill_content name=\"{name}\">\n# Skill: {name}\n\n{}\n\nBase directory for this skill: {folder}\nRelative paths in this skill (e.g., scripts/, reference/) are relative to this base directory.\nNote: file list is sampled.\n\n<skill_files>\n{files}</skill_files>\n</skill_content>",
+        content.trim(),
+    )
 }
 
 pub const TOOL: &str = "skill";

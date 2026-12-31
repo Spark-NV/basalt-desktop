@@ -14,7 +14,7 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 /// model can read on in a file that was cut.
 pub fn user_content(t: &Value, reads: bool) -> Value {
     let files = t["files"].as_array().cloned().unwrap_or_default();
-    let mut text = crate::addons::started(t).map(|s| format!("{s}\n\n")).unwrap_or_default() + s(t, "content");
+    let mut text = crate::addons::words(t);
     for f in files.iter().filter(|f| f["text"].is_string()) {
         text.push_str(&format!("\n\n{}", crate::attached::sent(f, reads)));
     }

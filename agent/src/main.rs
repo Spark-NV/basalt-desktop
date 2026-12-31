@@ -12,6 +12,9 @@ mod asking_tests;
 mod attached;
 mod browse;
 mod chats;
+mod commands;
+#[cfg(test)]
+mod commands_tests;
 mod compact;
 mod docs;
 mod folders;
@@ -40,6 +43,7 @@ mod room;
 mod runloop;
 mod salty;
 mod sent;
+mod served;
 mod settings;
 #[cfg(test)]
 mod settings_tests;

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::extract::{Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use basalt_addons::skills::served::Served;
 use basalt_addons::skills::{self, Skill};
 use basalt_addons::store::Store;
 use serde::Deserialize;
@@ -29,7 +30,9 @@ pub fn equip(app: &App, agent: Option<Agent>, project: Option<&Path>, pictures: 
     let active = app.addons.active(project);
     let servers = crate::mcp::Offered::to(app, project, pictures);
     let web = crate::webpage::is_on(app);
-    if active.is_empty() && servers.is_empty() && !web {
+    let served = crate::served::skills(app, project);
+    let skilled = !active.is_empty() || !served.is_empty();
+    if !skilled && servers.is_empty() && !web {
         return agent;
     }
     let mut agent = agent.unwrap_or(Agent {
@@ -43,15 +46,19 @@ pub fn equip(app: &App, agent: Option<Agent>, project: Option<&Path>, pictures: 
         mcp: Default::default(),
     });
     let mut parts = vec![std::mem::take(&mut agent.prompt)];
+    let told: Vec<Skill> = active.iter().cloned().chain(served.iter().map(Served::told)).collect();
+    parts.extend(skills::guidance(told.iter()));
     if !active.is_empty() {
-        parts.extend(skills::guidance(active.iter()));
         parts.push(READS_FULL_PATHS.into());
+    }
+    if !served.is_empty() {
+        parts.push(crate::served::READS.into());
     }
     parts.extend(servers.instructions());
     agent.prompt = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
     let words = |d: &str| json!({"type": "string", "description": d});
     let path = words("Full path");
-    if !active.is_empty() {
+    if skilled {
         let id = json!({"id": words(skills::ID_DESCRIPTION)});
         agent.tools.push(tool(skills::TOOL, skills::TOOL_DESCRIPTION, id, &["id"]));
     }
@@ -64,7 +71,7 @@ pub fn equip(app: &App, agent: Option<Agent>, project: Option<&Path>, pictures: 
                 "limit": {"type": "integer", "description": "How many lines"}}),
             &["path"],
         ));
-        if !active.is_empty() {
+        if skilled {
             let list = "List the files and subfolders of a skill.";
             agent.tools.push(tool("list", list, json!({"path": path}), &["path"]));
         }
@@ -111,15 +118,18 @@ pub fn exec(
         let nowhere = || Err(format!("{path}: only the files of the skills that are on can be read here"));
         return (agent.kind == Kind::Talk).then(nowhere);
     };
-    Some(look(name, path, &file, args, max).map(|r| {
-        let (text, note) = describe(name, &r, max);
-        turns.edit(t, |x| x["note"] = json!(note));
-        text
-    }))
+    Some(look(name, path, &file, args, max).map(|r| noted(name, &r, turns, t, max)))
+}
+
+/// What `look` found, as the model gets it, with its size on the turn.
+pub fn noted(name: &str, found: &Value, turns: &Arc<Turns>, t: usize, max: usize) -> String {
+    let (text, note) = describe(name, found, max);
+    turns.edit(t, |x| x["note"] = json!(note));
+    text
 }
 
 /// `read`, `list` or `search` of a skill's file or folder, which the model calls `path`.
-fn look(name: &str, path: &str, file: &Path, args: &Value, max: usize) -> Result<Value, String> {
+pub fn look(name: &str, path: &str, file: &Path, args: &Value, max: usize) -> Result<Value, String> {
     let n = |k: &str| args[k].as_u64().map(|v| v as usize);
     if name == "read" {
         return fs::read_part(file, path, n("from").unwrap_or(1), n("limit"), max).map(|r| json!(r));
@@ -141,7 +151,7 @@ fn look(name: &str, path: &str, file: &Path, args: &Value, max: usize) -> Result
 }
 
 /// The skill a message starts with (`/name`, then a space or nothing more), the longest name that fits.
-fn named<'a>(message: &str, skills: &'a [Skill]) -> Option<&'a Skill> {
+pub fn named<'a>(message: &str, skills: &'a [Skill]) -> Option<&'a Skill> {
     let rest = message.strip_prefix('/')?;
     let fits = |s: &&Skill| {
         rest.strip_prefix(s.id.as_str()).is_some_and(|r| r.is_empty() || r.starts_with(char::is_whitespace))
@@ -152,7 +162,7 @@ fn named<'a>(message: &str, skills: &'a [Skill]) -> Option<&'a Skill> {
 /// A question joins chat `id`: the skill it starts with goes along with it, as it is now.
 pub fn asked(app: &App, id: &str, turn: &mut Value) {
     let message = turn["content"].as_str().unwrap_or("").to_owned();
-    if turn["role"] != "user" || !message.starts_with('/') {
+    if turn["role"] != "user" || !message.starts_with('/') || turn["skill"].is_object() {
         return;
     }
     let Some(s) = app.session(id).filter(|s| !s.ephemeral) else { return };
@@ -162,9 +172,14 @@ pub fn asked(app: &App, id: &str, turn: &mut Value) {
     }
 }
 
-/// The text of the skill a question started, which goes before its words.
-pub fn started(turn: &Value) -> Option<&str> {
-    turn["skill"]["text"].as_str()
+/// The words of a question as the model gets them: the skill it started goes before them, and a prompt in their place.
+pub fn words(turn: &Value) -> String {
+    let content = turn["content"].as_str().unwrap_or("");
+    match turn["skill"]["text"].as_str() {
+        Some(prompt) if turn["skill"]["instead"] == true => prompt.into(),
+        Some(skill) => format!("{skill}\n\n{content}"),
+        None => content.into(),
+    }
 }
 
 pub fn routes() -> Router<Arc<App>> {
@@ -208,11 +223,13 @@ struct Of {
     folder: Option<String>,
 }
 
-/// The skills `/` offers in a chat.
+/// What `/` offers in a chat.
 async fn names(State(app): S, Query(q): Query<Of>) -> R {
     let folder = q.folder.map(|id| app.work.folder(&id)).transpose()?;
-    let active = app.addons.active(folder.as_ref().map(|f| f.path.as_path()));
-    let list: Vec<Value> = active.iter().map(|s| json!({"id": s.id, "description": s.description})).collect();
+    let project = folder.as_ref().map(|f| f.path.as_path());
+    let active = app.addons.active(project);
+    let mut list: Vec<Value> = active.iter().map(|s| json!({"id": s.id, "description": s.description})).collect();
+    list.extend(crate::commands::names(&app, project));
     Ok(Json(json!({"skills": list})))
 }
 

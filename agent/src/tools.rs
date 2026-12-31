@@ -27,6 +27,9 @@ pub async fn exec(
         return Ok("Error: the arguments are not valid JSON.".into());
     };
     let args = if args.is_object() { args } else { json!({}) };
+    if let Some(answer) = crate::served::exec(ctx, agent, name, &args, turns, t, max).await {
+        return answer;
+    }
     if let Some(answer) = crate::addons::exec(&ctx.app, agent, name, &args, turns, t, max) {
         return answer;
     }

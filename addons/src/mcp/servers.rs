@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use basalt_common::util::write_atomic;
+use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -18,12 +19,26 @@ use tokio_util::sync::CancellationToken;
 use super::client::{Asker, Client, Fault, Start};
 use super::config::{Config, Reach, SignIn};
 use super::oauth::{Login, Logins};
+use super::prompts::Prompt;
 use super::stdio::Prepare;
 use super::tools::Tool;
+use crate::skills::served::{self, File, Served};
 
 const AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(10));
 /// A server that no chat used for this long is ended.
 const IDLE: Duration = Duration::from_secs(30 * 60);
+
+/// How much of the skills' files is kept in memory.
+const FILES_KEPT: usize = 32 << 20;
+
+/// For what is read while no call shows a question of the server.
+struct Nobody;
+
+impl Asker for Nobody {
+    fn ask<'a>(&'a self, _: &'a str, _: &'a Value) -> BoxFuture<'a, Value> {
+        Box::pin(async { json!({"action": "cancel"}) })
+    }
+}
 
 /// What a server offers.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -34,6 +49,11 @@ pub struct Listing {
     /// It has documents to read.
     #[serde(default)]
     pub resources: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompts: Vec<Prompt>,
+    /// As the server lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<Value>,
 }
 
 /// A server a chat wants.
@@ -112,6 +132,10 @@ pub struct Servers {
     logins: Arc<Logins>,
     /// The sign-ins that wait for the browser, by the server's name.
     signing: Mutex<HashMap<String, Signing>>,
+    /// The skills a server has without listing them, by its name: known until its lists change.
+    confirmed: Mutex<HashMap<String, Vec<Value>>>,
+    /// The files of skills that were read and checked, by server, address and digest.
+    files: Mutex<HashMap<[String; 3], Arc<Vec<u8>>>>,
 }
 
 struct Signing {
@@ -147,8 +171,8 @@ impl Servers {
     pub fn new(file: PathBuf, home: PathBuf) -> Arc<Self> {
         let kept = std::fs::read(&file).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
         let logins = Logins::load(file.with_file_name("mcp-logins.json"));
-        let (lines, signing) = Default::default();
-        Arc::new(Servers { file, home, kept: Mutex::new(kept), lines, logins, signing })
+        let (lines, signing, confirmed, files) = Default::default();
+        Arc::new(Servers { file, home, kept: Mutex::new(kept), lines, logins, signing, confirmed, files })
     }
 
     /// The folder of a chat without a project.
@@ -263,10 +287,9 @@ impl Servers {
                 return Err(Fault::Other("It is on the internet, which is blocked for your models".into()));
             }
             let client = started.await?;
-            // one whose tools cannot be read is of no use
-            let tools = client.tools().await?;
-            let (instructions, resources) = (client.instructions.clone(), client.has("resources"));
-            Ok((Arc::new(client), Arc::new(Listing { tools, instructions, resources })))
+            let before = self.kept.lock().unwrap().get(&mark(&want.config)).cloned().unwrap_or_default();
+            let listing = client.listing(&before).await?;
+            Ok((Arc::new(client), Arc::new(listing)))
         };
         match opened.await {
             Ok((client, listing)) => {
@@ -351,6 +374,47 @@ impl Servers {
             async move { c.read(uri, asker).await }
         };
         self.on(want, "reading", run).await
+    }
+
+    /// The words of a prompt, for the arguments the user gave.
+    pub async fn prompt(self: &Arc<Self>, want: Want, name: &str, args: &Value) -> Result<Value, String> {
+        self.on(want, "the prompt", |c| async move { c.prompt(name, args, Arc::new(Nobody)).await }).await
+    }
+
+    /// The skills of a server, from what it offers and what it confirmed.
+    pub fn skills(&self, name: &str, listing: &Listing) -> Vec<Served> {
+        let confirmed = self.confirmed.lock().unwrap().get(name).cloned().unwrap_or_default();
+        served::all(name, &listing.skills, &confirmed)
+    }
+
+    /// The skill at `uri` on a server, which is asked for it when it does not list it.
+    pub async fn skill(self: &Arc<Self>, want: Want, uri: &str) -> Result<Served, String> {
+        let (name, dir, config) = (want.name.clone(), want.dir.clone(), want.config.clone());
+        let known = || {
+            let listing = self.listing(&name, &dir, &config).unwrap_or_default();
+            self.skills(&name, &listing).into_iter().find(|s| s.uri == uri)
+        };
+        if let Some(s) = known() {
+            return Ok(s);
+        }
+        let entry = self.on(want, "the skill", |c| async move { c.skill(uri).await }).await?;
+        self.confirmed.lock().unwrap().entry(name.clone()).or_default().push(entry);
+        known().ok_or_else(|| format!("{uri} does not list its files, so they cannot be checked"))
+    }
+
+    /// A file of a skill, as the server listed it.
+    pub async fn skill_file(self: &Arc<Self>, want: Want, file: &File) -> Result<Arc<Vec<u8>>, String> {
+        let key = [want.name.clone(), file.uri.clone(), file.digest.clone()];
+        if let Some(bytes) = self.files.lock().unwrap().get(&key) {
+            return Ok(bytes.clone());
+        }
+        let bytes = Arc::new(file.check(&self.read(want, &file.uri, Arc::new(Nobody)).await?)?);
+        let mut files = self.files.lock().unwrap();
+        if files.values().map(|b| b.len()).sum::<usize>() + bytes.len() > FILES_KEPT {
+            files.clear();
+        }
+        files.insert(key, bytes.clone());
+        Ok(bytes)
     }
 
     /// Whether the user signed in to the server.
@@ -439,7 +503,7 @@ impl Servers {
     }
 }
 
-/// Note what becomes of a running server: new tools, and its end.
+/// Note what becomes of a running server: new lists, and its end.
 async fn watch(servers: std::sync::Weak<Servers>, line: std::sync::Weak<Line>, client: Arc<Client>) {
     // only this task must not keep the server
     let (weak, over) = (Arc::downgrade(&client), client.ended());
@@ -466,13 +530,18 @@ async fn watch(servers: std::sync::Weak<Servers>, line: std::sync::Weak<Line>, c
             }
             return;
         }
+        let before = match &*line.state.lock().unwrap() {
+            State::Running(_, listing) => listing.clone(),
+            _ => continue,
+        };
         // a list that cannot be read now leaves the last one
-        let Ok(tools) = client.tools().await else { continue };
+        let Ok(new) = client.listing(&before).await else { continue };
         let mut state = line.state.lock().unwrap();
         if mine(&state) {
             if let State::Running(_, listing) = &mut *state {
-                *listing = Arc::new(Listing { tools, ..(**listing).clone() });
+                *listing = Arc::new(new);
                 servers.keep(&line.want.config, listing);
+                servers.confirmed.lock().unwrap().remove(&line.want.name);
             }
         }
     }

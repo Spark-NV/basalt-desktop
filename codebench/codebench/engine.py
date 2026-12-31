@@ -18,7 +18,8 @@ class Stopped(Exception):
 
 
 def new_session(suite, count, entries, languages=None, seed=1, tries=None, name=""):
-    """`entries` is [{"model": ..., "effort": ... or None}]; the same model may be in it twice with other efforts."""
+    """`entries` is [{"model": ..., "effort": ... or None}]; the same model may be in it once for each effort.
+    With no effort it is the model's own, noted by name: that default can change between two tests."""
     s = suites.get(suite)
     if not s.fetched():
         raise RuntimeError("This suite is not set up yet.")
@@ -28,8 +29,8 @@ def new_session(suite, count, entries, languages=None, seed=1, tries=None, name=
         m = known.get(e["model"])
         if not m:
             raise ValueError(f"Basalt has no model called {e['model']}. It has: {', '.join(known)}")
-        effort = e.get("effort")
-        if effort and effort not in m["efforts"]:
+        effort = e.get("effort") or m["effort"]
+        if e.get("effort") and effort not in m["efforts"]:
             raise ValueError(f"{m['id']} thinks at these levels: {', '.join(m['efforts']) or 'none'}")
         key = store.slug(m["id"] + (f"-{effort}" if effort else ""))
         if key in [r["key"] for r in runs]:
@@ -37,6 +38,9 @@ def new_session(suite, count, entries, languages=None, seed=1, tries=None, name=
         runs.append({"key": key, "model": m["id"], "effort": effort, "about": m})
     if not runs:
         raise ValueError("Choose at least one model.")
+    # A model's levels follow each other, so that it is loaded once.
+    order = [r["model"] for r in runs]
+    runs.sort(key=lambda r: order.index(r["model"]))
     tasks = pick.pick(s.tasks(), count, languages, seed)
     if not tasks:
         raise ValueError("No exercises match.")
@@ -57,7 +61,7 @@ class Progress:
         self.session, self.lock, self.bridge = session, threading.RLock(), None
         self.data = {"id": session.id, "state": "starting", "pid": os.getpid(), "started": time.time(),
                      "total": info["count"], "message": "Getting ready", "task": None, "run": None,
-                     "runs": [{"key": r["key"], "model": r["model"], "effort": r["effort"], "state": "waiting",
+                     "runs": [{"key": r["key"], "model": r["model"], "effort": store.level(r), "state": "waiting",
                                "done": 0, "passed": 0, "first": 0, "broke": 0, "seconds": 0} for r in info["runs"]]}
         self.over = threading.Event()
         threading.Thread(target=self._beat, daemon=True).start()
@@ -170,11 +174,11 @@ def one_model(session, info, suite, tasks, run, progress):
     out.mkdir(parents=True)
     suite.stage([t["id"] for t in todo], work / "exercises")
     store.write(work / "job.json", {
-        "model": run["model"], "effort": run["effort"], "tries": info["tries"], "context": run["about"]["context"],
+        "model": run["model"], "effort": store.level(run), "tries": info["tries"], "context": run["about"]["context"],
         "tasks": [{"id": t["id"], "language": t["language"]} for t in todo]})
     store.write(work / "settings.json", suite.model_settings(run))
     progress.run(key, state="running")
-    progress.set(message=f"Testing {run['model']}")
+    progress.set(message=f"Testing {run['model']}" + (f" ({level})" if (level := store.level(run)) else ""))
     name = "basalt-codebench-" + store.slug(session.id)
     # A socket's path must be short, whatever the data folder is called.
     with tempfile.TemporaryDirectory(prefix="codebench-") as short, \

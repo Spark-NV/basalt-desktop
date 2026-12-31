@@ -3,7 +3,7 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, size};
 
 fn overview(running: bool) -> V {
     let runs = json!([
-        {"model":"Alpha","effort":null,"state":"done","done":3,"passed":2,"broke":0,"seconds":70},
+        {"model":"Alpha","effort":"high","state":"done","done":3,"passed":2,"broke":0,"seconds":70},
         {"model":"Beta","effort":"low","state":"running","done":1,"passed":1,"broke":0,"seconds":20}]);
     let test = |id: &str, state: &str, going: bool| {
         json!({"id":id,"name":"","created":"2026-01-02T03:04:05","count":3,"suite":"Poly","state":state,"going":going,
@@ -55,6 +55,8 @@ fn the_form_starts_what_it_shows(cx: &mut TestAppContext) {
                 "30",
                 "--seed",
                 "2",
+                "--model",
+                "Alpha=high",
                 "--model",
                 "Alpha=low",
                 "--model",

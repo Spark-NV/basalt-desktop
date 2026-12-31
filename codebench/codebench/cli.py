@@ -22,6 +22,9 @@ def known(name):
 def brief(session):
     """A session as a list shows it."""
     info, status = session.info, session.status
+    levels = {r["key"]: store.level(r) for r in info["runs"]}
+    for run in status.get("runs", []):
+        run["effort"] = levels[run["key"]]
     state = status.get("state", "new")
     going = engine.alive(status)
     if not going and state not in ("done", "failed", "new"):
@@ -78,10 +81,14 @@ def stop(session):
 
 
 def entries(models):
-    """"Name" or "Name=effort", and "all"."""
+    """"Name", "Name=effort" or "Name=effort,effort", and "all"."""
     if models == ["all"]:
         return [{"model": m["id"]} for m in basalt.models()]
-    return [dict(zip(("model", "effort"), m.split("="))) for m in models]
+    out = []
+    for m in models:
+        name, _, efforts = m.partition("=")
+        out += [{"model": name, "effort": e} for e in efforts.split(",")] if efforts else [{"model": name}]
+    return out
 
 
 def start(a):
@@ -151,7 +158,7 @@ def main(argv=None):
     c = s.add_parser("start", help="test models, in the background")
     c.add_argument("--suite", default="aider_polyglot")
     c.add_argument("--count", type=int, default=12, help="how many exercises (0 = all)")
-    c.add_argument("--model", action="append", required=True, help="NAME, NAME=EFFORT or all; can be repeated")
+    c.add_argument("--model", action="append", required=True, help="NAME, NAME=EFFORT,EFFORT or all; can be repeated")
     c.add_argument("--languages", help="only these, with commas")
     c.add_argument("--seed", type=int, default=1, help="another number picks other exercises")
     c.add_argument("--name", default="")

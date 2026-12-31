@@ -13,8 +13,8 @@ pub struct CodeBench {
     /// The tool's last overview: suites, models, tests, and what keeps it from running.
     pub view: V,
     pub suite: usize,
-    /// The ticked models, each with the thinking level chosen for it. Empty means the model's own.
-    pub models: BTreeMap<String, String>,
+    /// The ticked models, each with the thinking levels it is tested at. None when it has no levels to choose from.
+    pub models: BTreeMap<String, Vec<String>>,
     /// Only these languages; empty means all.
     pub languages: Vec<String>,
     /// Which exercises are picked: the same number picks the same ones.
@@ -42,22 +42,28 @@ impl CodeBench {
     pub fn pause(&self) -> Duration {
         Duration::from_secs(if self.running().is_some() || self.view["away"].is_string() { 2 } else { 8 })
     }
-    /// The effort a model is tested with, by name.
-    pub fn effort<'a>(&'a self, model: &'a V) -> &'a str {
-        match self.models.get(text(&model["id"])) {
-            Some(e) if !e.is_empty() => e,
-            _ => text(&model["effort"]),
+    /// Every model at every level chosen for it, in the page's order. A model without levels has an empty one.
+    pub fn picks(&self) -> Vec<(&str, &str)> {
+        let mut out = vec![];
+        for model in list(&self.view["models"]) {
+            let id = text(&model["id"]);
+            match self.models.get(id) {
+                Some(levels) if levels.is_empty() => out.push((id, "")),
+                Some(levels) => out.extend(levels.iter().map(|l| (id, l.as_str()))),
+                None => {}
+            }
         }
+        out
     }
-    /// Seconds for `count` exercises on every ticked model, going by earlier tests of this suite. None when a model has
-    /// none yet.
+    /// Seconds for `count` exercises on everything picked, going by earlier tests of this suite. None when one of them
+    /// has no such test yet.
     pub fn estimate(&self, count: u64) -> Option<f64> {
         let suite = text(&self.chosen_suite()["name"]);
         let mut total = 0.;
-        for (model, effort) in &self.models {
+        for (model, effort) in self.picks() {
             let runs = self.sessions().iter().filter(|s| s["suite"] == suite).flat_map(|s| list(&s["status"]["runs"]));
             let (done, seconds) = runs
-                .filter(|r| r["model"] == model.as_str() && text(&r["effort"]) == effort)
+                .filter(|r| r["model"] == model && text(&r["effort"]) == effort)
                 .fold((0., 0.), |(n, t), r| (n + number(&r["done"]), t + number(&r["seconds"])));
             if done < 1. {
                 return None;
@@ -66,6 +72,10 @@ impl CodeBench {
         }
         (total > 0.).then_some(total)
     }
+}
+/// The level a model thinks at when nobody chooses one.
+fn own_level(model: &V) -> Vec<String> {
+    model["effort"].as_str().map(str::to_owned).into_iter().collect()
 }
 impl State {
     pub(crate) fn enter_codebench(&mut self) {
@@ -87,7 +97,7 @@ impl State {
                     // the engine may only answer after the page has opened
                     if list(&s.codebench.view["models"]).is_empty() {
                         s.codebench.models =
-                            list(&v["models"]).iter().map(|m| (text(&m["id"]).into(), String::new())).collect();
+                            list(&v["models"]).iter().map(|m| (text(&m["id"]).into(), own_level(m))).collect();
                     }
                     s.codebench.view = v;
                 }
@@ -113,13 +123,23 @@ impl State {
     }
     pub fn tick_bench_model(&mut self, id: &str) {
         if self.codebench.models.remove(id).is_none() {
-            self.codebench.models.insert(id.into(), String::new());
+            let own = list(&self.codebench.view["models"]).iter().find(|m| m["id"] == id).map(own_level);
+            self.codebench.models.insert(id.into(), own.unwrap_or_default());
         }
     }
-    /// A level equal to the model's own is kept as "its own", so its results stay comparable with such tests.
+    /// Add a thinking level to a ticked model, or take it away. Without its last one the model is not ticked.
     pub fn bench_effort(&mut self, id: &str, effort: &str) {
-        let own = list(&self.codebench.view["models"]).iter().any(|m| m["id"] == id && m["effort"] == effort);
-        self.codebench.models.insert(id.into(), if own { String::new() } else { effort.into() });
+        let all = list(&self.codebench.view["models"]).iter().find(|m| m["id"] == id).map(|m| list(&m["efforts"]));
+        let Some(levels) = self.codebench.models.get_mut(id) else { return };
+        match levels.iter().position(|l| l == effort) {
+            Some(i) => _ = levels.remove(i),
+            None => levels.push(effort.into()),
+        }
+        // in the order the page shows them, whichever was pressed first
+        levels.sort_by_key(|l| all.and_then(|all| all.iter().position(|e| e == l)));
+        if levels.is_empty() {
+            self.codebench.models.remove(id);
+        }
     }
     pub fn bench_suite(&mut self, i: usize) {
         self.codebench.suite = i;
@@ -149,7 +169,7 @@ impl State {
         let said = |v: &V| v.as_str().map(str::to_owned);
         let away = || said(&b.view["away"]).map(|why| self.bench_engine().map_or(why, str::to_owned));
         said(&b.view["docker"]).or_else(away).or_else(|| {
-            if b.models.is_empty() {
+            if b.picks().is_empty() {
                 Some("Choose at least one model.".into())
             } else if self.bench_count().is_none() {
                 Some("Enter how many exercises.".into())
@@ -188,12 +208,9 @@ impl State {
             "--seed".into(),
             b.set.to_string(),
         ];
-        for model in list(&b.view["models"]) {
-            let id = text(&model["id"]);
-            if let Some(effort) = b.models.get(id) {
-                args.push("--model".into());
-                args.push(if effort.is_empty() { id.into() } else { format!("{id}={effort}") });
-            }
+        for (id, effort) in b.picks() {
+            args.push("--model".into());
+            args.push(if effort.is_empty() { id.into() } else { format!("{id}={effort}") });
         }
         if !b.languages.is_empty() {
             args.push("--languages".into());
@@ -237,7 +254,7 @@ mod tests {
             "suites":[{"id":"poly","name":"Poly","count":225,"languages":["go","rust"]}],
             "models":[{"id":"A","effort":"high","efforts":["high","low"]},{"id":"B","effort":null,"efforts":[]}],
             "sessions":[{"id":"t1","suite":"Poly","going":going,"status":{"runs":[
-                {"model":"A","effort":null,"done":2,"seconds":60},{"model":"B","effort":null,"done":0,"seconds":0}]}}]})
+                {"model":"A","effort":"high","done":2,"seconds":60},{"model":"B","effort":null,"done":0,"seconds":0}]}}]})
     }
     fn answer(s: &mut State, reply: V) -> V {
         let sent = s.outbox.pop().unwrap();
@@ -275,6 +292,8 @@ mod tests {
                 "--seed",
                 "3",
                 "--model",
+                "A=high",
+                "--model",
                 "A=low",
                 "--languages",
                 "rust"
@@ -282,7 +301,12 @@ mod tests {
         );
         assert_eq!(s.outbox.pop().unwrap()["args"], json!(["overview"]), "the page shows the test at once");
         s.bench_effort("A", "high");
-        assert_eq!(s.codebench.models["A"], "", "the model's own level is not a different test");
+        assert_eq!(s.codebench.picks(), [("A", "low")]);
+        s.bench_effort("A", "low");
+        assert!(s.codebench.picks().is_empty() && s.bench_blocked().is_some(), "a model without a level is left out");
+        s.tick_bench_model("A");
+        s.tick_bench_model("B");
+        assert_eq!(s.codebench.picks(), [("A", "high"), ("B", "")], "a ticked model starts at its own level");
         s.bench_language(Some("go"));
         assert!(s.codebench.languages.is_empty(), "all of them is no filter");
     }
@@ -327,6 +351,8 @@ mod tests {
         assert_eq!(s.codebench.estimate(10), Some(300.));
         s.bench_effort("A", "low");
         assert_eq!(s.codebench.estimate(10), None, "another thinking level takes another time");
+        s.bench_effort("A", "low");
+        assert_eq!(s.codebench.estimate(10), Some(300.));
     }
     #[test]
     fn deleting_asks_first_and_errors_are_shown() {

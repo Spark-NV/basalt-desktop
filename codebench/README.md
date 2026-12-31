@@ -6,7 +6,7 @@ desktop app shows it as the Code Bench page; everything it does also works from 
 ```bash
 PYTHONPATH=codebench python3 -m codebench overview
 PYTHONPATH=codebench python3 -m codebench start --count 12 --model all
-PYTHONPATH=codebench python3 -m codebench start --count 50 --model NAME --model OTHER=low --languages go,rust
+PYTHONPATH=codebench python3 -m codebench start --count 50 --model NAME=high,low --model OTHER --languages go,rust
 ```
 
 It needs Linux, Python 3.11, Docker and a running Basalt engine, and no Python packages.
@@ -23,7 +23,10 @@ It needs Linux, Python 3.11, Docker and a running Basalt engine, and no Python p
    model's opinion.
 5. `report/` writes `report.html`: its own data, styles, fonts and code in one file that opens without a network.
 
-A report of several tests takes a model's tests together, and the newest result of an exercise counts.
+A model can take a test at several thinking levels. Each level is a run of its own, and the report compares them like
+different models. `4-levels.js` adds what a higher level gained a model and what it cost.
+
+A report of several tests takes a model's tests at one level together, and the newest result of an exercise counts.
 
 A result counts as "not judged" when the tools or Basalt failed rather than the model. `resume` tries those again.
 

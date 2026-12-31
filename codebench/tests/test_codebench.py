@@ -313,6 +313,14 @@ class Reports(Home):
         store.write(new.result_file("m", "go/a"), {**again, "seconds": 77, "broke": "Docker stopped"})
         self.assertEqual([r["seconds"] for r in report.gather([new, old])[0]["results"]], [8])
 
+    def test_levels_stay_apart_and_an_older_test_counts_at_the_models_own(self):
+        named, older = self.session(), self.session("t2")
+        for s, effort in ((named, "low"), (older, None)):
+            info = s.info
+            info["runs"][0].update(effort=effort, about={"id": "M", "effort": "high", "efforts": ["high", "low"]})
+            s.save(info)
+        self.assertEqual([r["effort"] for r in report.gather([named, older])[0]["runs"]], ["low", "high"])
+
     def test_readings_of_two_tests_follow_each_other(self):
         self.assertEqual(report.after([[5, 1], [6, 1]], [[90, 2], [92, 3]]), [[5, 1], [6, 1], [7, 2], [9, 3]])
 
@@ -344,6 +352,21 @@ class Commands(Home):
 
     def test_a_model_can_be_named_with_its_thinking_level(self):
         self.assertEqual(cli.entries(["A=low", "B"]), [{"model": "A", "effort": "low"}, {"model": "B"}])
+        self.assertEqual(cli.entries(["A=high,low"]), [{"model": "A", "effort": e} for e in ("high", "low")])
+
+    def test_every_level_of_a_model_is_a_run_of_its_own(self):
+        class Suite:
+            info = {"id": "poly", "tries": 2}
+            fetched = staticmethod(lambda: True)
+            tasks = staticmethod(lambda: [{"id": "go/a", "language": "go"}])
+        models = [{"id": "A", "efforts": ["high", "low"], "effort": "high"}, {"id": "B", "efforts": [], "effort": None}]
+        asked = cli.entries(["A=low", "B", "A", "A=high"])
+        with mock.patch.object(suites, "get", lambda _: Suite), mock.patch.object(basalt, "models", lambda: models), \
+                mock.patch.object(basalt, "hardware", dict):
+            runs = engine.new_session("poly", 1, asked).info["runs"]
+            self.assertEqual([(r["key"], r["effort"]) for r in runs], [("A-low", "low"), ("A-high", "high"), ("B", None)])
+            with self.assertRaisesRegex(ValueError, "high, low"):
+                engine.new_session("poly", 1, [{"model": "A", "effort": "max"}])
 
     def test_a_closed_basalt_is_said_plainly(self):
         (self.home / "basalt_config.json").write_text('{"server": {"port": 9}}')

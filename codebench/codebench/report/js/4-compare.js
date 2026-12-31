@@ -2,7 +2,7 @@
 const pair = [0, 1];
 function compare() {
   const results = shown({ outcomes: false }), rows = byRun(results), runs = rows.map(t => t.run);
-  if (runs.length < 2) return h("p.empty", "Choose at least two models to compare.");
+  if (runs.length < 2) return h("p.empty", "Choose at least two models or levels to compare.");
   if (!runs.some(r => r.i === pair[0])) pair[0] = runs[0].i;
   if (!runs.some(r => r.i === pair[1]) || pair[0] === pair[1]) pair[1] = runs.find(r => r.i !== pair[0]).i;
   const pickRun = k => h("select", { "aria-label": k ? "Second model" : "First model", onchange: e => { const v = +e.target.value; if (v === pair[1 - k]) pair[1 - k] = pair[k]; pair[k] = v; render(); } },

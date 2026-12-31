@@ -91,9 +91,11 @@ function luck(a, b) {
 }
 
 // ---- runs, exercises, results
+/** Some model is here at several thinking levels, so every name says its level. */
+const LEVELS = new Set(D.runs.map(r => r.model)).size < D.runs.length;
 D.runs.forEach((r, i) => {
   r.i = i;
-  r.name = r.model + (r.effort && D.runs.filter(o => o.model === r.model).length > 1 ? ` (${r.effort})` : "");
+  r.name = r.model + (r.effort && LEVELS ? ` (${r.effort})` : "");
   // A colour belongs to a run for good. Past eight there are no more that everyone can tell apart.
   r.color = `var(--s${i < 8 ? i : 8})`;
 });

@@ -27,7 +27,7 @@ function headline(rows) {
   if (rows.length === 1) return `${rows[0].run.name} solved ${rows[0].solved} of ${rows[0].n}`;
   if (uneven()) return `${rows.length} runs that took different exercises`;
   const best = top(rows, "score");
-  if (best.length === rows.length) return `${rows.length === 2 ? "Both" : `All ${rows.length}`} models solved the same share: ${pct(best[0].score)}`;
+  if (best.length === rows.length) return `${rows.length === 2 ? "Both" : `All ${rows.length}`} ${LEVELS ? "runs" : "models"} solved the same share: ${pct(best[0].score)}`;
   return best.length > 1 ? `${names(best)} tie for first with ${pct(best[0].score)}` : `${best[0].run.name} solved the most: ${best[0].solved} of ${best[0].n}`;
 }
 function findings(rows, results) {

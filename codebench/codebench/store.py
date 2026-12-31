@@ -78,6 +78,11 @@ class Session:
         shutil.rmtree(self.work, ignore_errors=True)
 
 
+def level(run):
+    """How hard a run's model thinks. Older tests left out a model's own level, which its description then names."""
+    return run["effort"] or run["about"].get("effort")
+
+
 def sessions():
     """Newest first."""
     root = home() / "sessions"

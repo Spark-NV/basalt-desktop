@@ -1,5 +1,5 @@
 // The frame: heading, tabs, filters, and drawing the chosen view.
-const VIEWS = [["summary", "Summary", summary], ["compare", "Compare", compare], ["languages", "Languages", languages], ["mistakes", "Mistakes", mistakes], ["speed", "Speed and effort", speed], ["exercises", "Exercises", exercises], ["lab", "Chart lab", lab], ["about", "About this test", about]];
+const VIEWS = [["summary", "Summary", summary], ["compare", "Compare", compare], ...(LEVELS ? [["levels", "Thinking levels", levels]] : []), ["languages", "Languages", languages], ["mistakes", "Mistakes", mistakes], ["speed", "Speed and effort", speed], ["exercises", "Exercises", exercises], ["lab", "Chart lab", lab], ["about", "About this test", about]];
 const HARDWARE = { gpu: ["Graphics card"], vram_gb: ["Its memory", " GB"], driver: ["Driver"], cpu: ["Processor"], ram_gb: ["Memory", " GB"], engine: ["Engine"] };
 function about() {
   const gloss = pairs => h("dl.gloss", pairs.map(([k, v]) => [h("dt", k), h("dd", v)]));

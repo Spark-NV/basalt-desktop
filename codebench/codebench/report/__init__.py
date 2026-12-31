@@ -10,7 +10,7 @@ import os
 import re
 from pathlib import Path
 
-from .. import VERSION, analyze
+from .. import VERSION, analyze, store
 
 HERE = Path(__file__).parent
 THINKING_KEPT = 16000
@@ -80,8 +80,8 @@ def gather(sessions):
             if not results:
                 continue
             samples = session.samples(run["key"])
-            n, mine = runs.setdefault((run["model"], run["effort"]), (len(runs), {"load": 0, "samples": []}))
-            mine.update(model=run["model"], effort=run["effort"], about=run["about"],
+            n, mine = runs.setdefault((run["model"], store.level(run)), (len(runs), {"load": 0, "samples": []}))
+            mine.update(model=run["model"], effort=store.level(run), about=run["about"],
                         load=mine["load"] + (run.get("load_seconds") or 0))
             mine["samples"] = after(mine["samples"], samples)
             for r in results:

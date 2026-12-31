@@ -62,6 +62,13 @@ fn tick(on: bool) -> Div {
         .border_color(rgb(if on { ACCENT } else { 0x4a4c52 }))
         .when(on, |d| d.child(icon("check").size(px(13.)).text_color(rgb(ACCENT))))
 }
+/// A model, with how hard it thinks.
+fn run_name(run: &V) -> String {
+    match text(&run["effort"]) {
+        "" => text(&run["model"]).to_owned(),
+        effort => format!("{} ({effort})", text(&run["model"])),
+    }
+}
 /// "2 of 3 solved": what a run has so far.
 fn score(run: &V) -> String {
     let judged = (number(&run["done"]) - number(&run["broke"])).max(0.);
@@ -155,10 +162,7 @@ impl Desktop {
         ];
         for run in list(&status["runs"]) {
             let done = number(&run["done"]);
-            let name = match text(&run["effort"]) {
-                "" => text(&run["model"]).to_owned(),
-                effort => format!("{} · {effort}", text(&run["model"])),
-            };
+            let name = run_name(run);
             let (word, color) = match text(&run["state"]) {
                 "done" => ("Done", GREEN),
                 "running" => ("Testing", ACCENT),
@@ -238,7 +242,7 @@ impl Desktop {
         let sets = (1..=5)
             .map(|n| choice(cx, format!("bench-set-{n}"), n.to_string(), b.set == n, move |s| s.codebench.set = n));
         let settings = vec![
-            setting("Exercises", "For each model, spread evenly over the languages.".into(), narrow, counts),
+            setting("Exercises", "For each model and level, spread evenly over the languages.".into(), narrow, counts),
             setting("Languages", "Pick one or more.".into(), narrow, row().child(every).children(languages)),
             setting(
                 "Question set",
@@ -252,6 +256,7 @@ impl Desktop {
             .child(section_title("Which test"))
             .child(card_rows(suite_rows.collect()))
             .child(section_title("Which models").mt(px(10.)))
+            .child(label("Pick several thinking levels to compare a model with itself.", 13., SOFT).mt(px(-6.)))
             .child(card_rows(models.collect()).measure("bench-models", cx))
             .child(section_title("How much").mt(px(10.)))
             .child(card_rows(settings).rounded_b(px(0.)))
@@ -274,7 +279,7 @@ impl Desktop {
         }
         let levels = efforts.iter().map(|e| {
             let (id, effort) = (id.clone(), text(e).to_owned());
-            let on = b.effort(m) == effort;
+            let on = b.models[&id].contains(&effort);
             choice(cx, format!("bench-effort-{id}-{effort}"), effort.clone(), on, move |s| s.bench_effort(&id, &effort))
         });
         line.child(row().flex_none().gap(px(2.)).child(label("Thinking", 13., DIM).mr(px(6.))).children(levels))
@@ -296,9 +301,14 @@ impl Desktop {
                 .when(s.bench_can_start_engine(), |d| d.child(start));
         }
         let count = s.bench_count().unwrap_or_default();
-        let models = b.models.len() as u64;
-        let mut plan =
-            format!("{}, {} each, one model after the other.", plural(models, "model"), plural(count, "exercise"));
+        let picks = b.picks();
+        let runs = picks.len() as u64;
+        let models = picks.chunk_by(|x, y| x.0 == y.0).count() as u64;
+        let mut plan = plural(models, "model");
+        if runs > models {
+            plan += &format!(" at {} in all", plural(runs, "thinking level"));
+        }
+        plan += &format!(", {} each, one after the other.", plural(count, "exercise"));
         if let Some(seconds) = b.estimate(count) {
             plan += &format!(" About {}, going by earlier tests.", duration(seconds));
         }
@@ -338,8 +348,8 @@ impl Desktop {
         let id = text(&t["id"]).to_owned();
         let runs = list(&t["status"]["runs"]);
         let scores = runs.iter().map(|r| match score(r).as_str() {
-            "" => format!("{}: no result", text(&r["model"])),
-            score => format!("{}: {score}", text(&r["model"])),
+            "" => format!("{}: no result", run_name(r)),
+            score => format!("{}: {score}", run_name(r)),
         });
         let name = match text(&t["name"]) {
             "" => text(&t["suite"]),

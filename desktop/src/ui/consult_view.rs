@@ -7,7 +7,7 @@ use super::{
     *,
 };
 use basalt_desktop::approvals::reason_key;
-use basalt_desktop::consult::{ABOUT, FIND, KEY, MONTH, ONCE, ROLE};
+use basalt_desktop::consult::{ABOUT, FIND, KEY, MONTH, ONCE, ROLE, USAGE, on_plan};
 
 /// An amount in dollars, as short as it can be.
 pub(super) fn dollars(v: f64) -> String {
@@ -23,6 +23,9 @@ pub(super) fn about(v: f64) -> String {
 }
 /// What a million tokens cost.
 fn price(m: &V) -> String {
+    if on_plan(text(&m["id"])) {
+        return "On your ChatGPT plan".into();
+    }
     match (m["read"].as_f64(), m["write"].as_f64()) {
         (Some(read), Some(write)) if read + write > 0. => {
             format!("${:.2} in and ${:.2} out for a million tokens", read * 1e6, write * 1e6)
@@ -49,8 +52,8 @@ pub(super) fn title(p: &V) -> Option<String> {
 impl Desktop {
     pub(super) fn consult_section(&self, cx: &Cx) -> Div {
         let c = &self.s.consult;
-        let hint = "Ask stronger models on OpenRouter about bugs, features and plans. Your own model picks the files, \
-                    checks every answer and does the work. Nothing is sent before you have seen it. Use the Consult \
+        let hint = "Ask stronger models outside this computer about bugs, features and plans. Your own model picks the \
+                    files, checks every answer and does the work. Nothing is sent before you have seen it. Use the Consult \
                     button below the message box.";
         let mut out = col().gap(px(12.)).child(section_title("Consult")).child(wrapped(hint, DIM));
         if !c.problem.is_empty() && self.s.modal.is_none() {
@@ -59,31 +62,67 @@ impl Desktop {
         if c.view.is_null() {
             return out;
         }
-        let keyed = c.view["key"] == true;
-        let mut rows = vec![if keyed {
-            let words = line_text("OpenRouter", "Your key is kept on this computer");
-            line_card().child(words).child(small(cx, "consult-forget".into(), "Remove key", State::forget_consult_key))
-        } else {
-            let words = "Make a key on openrouter.ai, with a spending limit of its own, and paste it here.";
-            let line = row().w_full().gap(px(10.)).child(boxed(self.inputs[KEY].clone()));
-            let line = line.child(small(cx, "consult-key-save".into(), "Save", State::save_consult_key));
-            let head = col().child(line_name("OpenRouter")).child(wrapped(words, DIM));
-            line_card().child(col().flex_1().min_w_0().gap(px(8.)).child(head).child(line))
-        }];
-        if keyed {
-            rows.extend(list(&c.view["models"]).iter().map(|m| {
-                let id = text(&m["id"]).to_owned();
-                let words = line_text(text(&m["name"]).to_owned(), price(m));
-                let remove = move |s: &mut State| s.pick_consult_model(&id, false);
-                line_card().child(words).child(small(cx, format!("consult-drop-{}", text(&m["id"])), "Remove", remove))
-            }));
+        let mut rows = vec![self.chatgpt_row(cx), self.openrouter_row(cx)];
+        rows.extend(list(&c.view["models"]).iter().map(|m| {
+            let id = text(&m["id"]).to_owned();
+            let words = line_text(text(&m["name"]).to_owned(), price(m));
+            let remove = move |s: &mut State| s.pick_consult_model(&id, false);
+            line_card().child(words).child(small(cx, format!("consult-drop-{}", text(&m["id"])), "Remove", remove))
+        }));
+        if c.connected() {
             rows.push(self.consult_search(cx));
         }
         out = out.child(card_rows(rows).measure("consult-models", cx));
-        if keyed {
+        if c.connected() {
             out = out.child(self.consult_limits_card(cx)).child(self.consult_roles(cx));
         }
         out
+    }
+
+    fn openrouter_row(&self, cx: &Cx) -> Div {
+        if self.s.consult.view["key"] == true {
+            let words = line_text("OpenRouter", "Your key is kept on this computer");
+            return line_card().child(words).child(small(
+                cx,
+                "consult-forget".into(),
+                "Remove key",
+                State::forget_consult_key,
+            ));
+        }
+        let words = "Nearly every model there is, paid by use. Make a key on openrouter.ai, with a spending limit of \
+                     its own, and paste it here.";
+        let line = row().w_full().gap(px(10.)).child(boxed(self.inputs[KEY].clone()));
+        let line = line.child(small(cx, "consult-key-save".into(), "Save", State::save_consult_key));
+        let head = col().child(line_name("OpenRouter")).child(wrapped(words, DIM));
+        line_card().child(col().flex_1().min_w_0().gap(px(8.)).child(head).child(line))
+    }
+
+    fn chatgpt_row(&self, cx: &Cx) -> Div {
+        let c = &self.s.consult;
+        let (account, email) = (&c.view["chatgpt"], text(&c.view["chatgpt"]["email"]));
+        let of = |id: &str, name: &'static str, f: fn(&mut State)| small(cx, format!("consult-{id}"), name, f);
+        let buttons = row().flex_none().gap(px(8.));
+        let (about, buttons) = if c.busy {
+            ("One moment…".into(), buttons)
+        } else if c.signing() {
+            let buttons = buttons.child(of("sign-in", "Open again", |s| s.sign_in_consult(false)));
+            ("Finish in your browser.".into(), buttons.child(of("leave", "Cancel", State::leave_consult)))
+        } else if account["on"] == true {
+            let who = if email.is_empty() { String::new() } else { format!(" of {email}") };
+            let usage = press(cx, "consult-usage".into(), compact_button("Manage usage", false), |s| {
+                s.consult.visit = Some(USAGE.into())
+            });
+            let about = format!("Uses the ChatGPT plan{who}. ChatGPT's own data settings hold for what is sent.");
+            (about, buttons.child(usage).child(of("sign-out", "Sign out", State::sign_out_consult)))
+        } else {
+            let known = account["known"] == true;
+            let buttons = buttons
+                .when(known, |d| d.child(of("another", "Another account", |s| s.sign_in_consult(true))))
+                .child(of("sign-in", "Continue with ChatGPT", |s| s.sign_in_consult(false)));
+            ("Ask OpenAI's models on your own Plus or Pro plan, without a key.".into(), buttons)
+        };
+        let words = col().flex_1().min_w_0().child(line_name("ChatGPT")).child(wrapped(about, DIM));
+        line_card().child(words).child(buttons)
     }
 
     fn consult_search(&self, cx: &Cx) -> Div {
@@ -111,7 +150,7 @@ impl Desktop {
         };
         let left = c.view["left"].as_f64().unwrap_or_default();
         let on = c.view["private"] == true;
-        let words = line_text("Private providers only", "None that keep what is sent or train on it");
+        let words = line_text("Private providers only", "On OpenRouter, none that keep what is sent or train on it");
         let face = row().flex_1().min_w_0().gap(px(16.)).child(words).child(toggle_switch(on, c.busy));
         let private = press(cx, "consult-private".into(), face, move |s| s.switch_consult_private(!on));
         let save = small(cx, "consult-limits".into(), "Save", State::save_consult_limits);
@@ -184,9 +223,15 @@ fn sending_body(p: &V) -> Div {
     let amount = |v: &V| v.as_f64().unwrap_or_default();
     let who = list(&p["who"]).iter().map(|w| {
         let role = text(&w["role"]).to_lowercase();
-        let line = format!("{} as {role}, {}", text(&w["name"]), about(amount(&w["about"])));
+        let cost = if w["plan"] == true { "on your plan".into() } else { about(amount(&w["about"])) };
+        let line = format!("{} as {role}, {cost}", text(&w["name"]));
         wrapped(line, SOFT)
     });
+    let cost = if amount(&p["most"]) > 0. {
+        format!("Costs {}, at most {}", about(amount(&p["about"])), dollars(amount(&p["most"])))
+    } else {
+        "Costs nothing extra".into()
+    };
     let files = list(&p["files"]);
     let size: f64 = files.iter().map(|f| number(&f["size"])).sum();
     let names = files.iter().map(|f| text(&f["path"])).collect::<Vec<_>>().join("\n");
@@ -198,7 +243,7 @@ fn sending_body(p: &V) -> Div {
     };
     col()
         .gap(px(6.))
-        .child(part(format!("Costs {}, at most {}", about(amount(&p["about"])), dollars(amount(&p["most"])))))
+        .child(part(cost))
         .children(who)
         .child(part(files_title))
         .when(!names.is_empty(), |d| d.child(mono(names, SOFT)))

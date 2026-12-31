@@ -6,6 +6,7 @@
 //! changed for Basalt. Its license is in LICENSE-pal.
 pub mod budget;
 pub mod catalog;
+pub mod chatgpt;
 pub mod connect;
 pub mod pack;
 pub mod roles;

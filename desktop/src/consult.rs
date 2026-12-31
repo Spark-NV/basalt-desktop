@@ -23,6 +23,10 @@ const CHOICES: &str = "consult";
 /// What a consultation is reckoned to read and write when nobody knows its files yet.
 pub const USUAL: (f64, f64) = (30_000., 6_000.);
 const FOUND_MAX: usize = 8;
+/// Before the id of a model that is asked on the user's ChatGPT plan.
+const PLAN: &str = "chatgpt:";
+/// Where ChatGPT shows how much of the plan is used.
+pub const USAGE: &str = "https://chatgpt.com/settings/usage";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pick {
@@ -37,8 +41,11 @@ pub struct Consult {
     pub view: V,
     pub problem: String,
     pub busy: bool,
-    /// Every model there is, once the user looks for one.
+    /// Every model there is; null until the page asked for them.
     all: V,
+    finding: bool,
+    /// The page of a sign-in that is to open in the browser.
+    pub visit: Option<String>,
     pub workflow: String,
     pub picks: Vec<Pick>,
     /// The model whose role is being chosen.
@@ -49,13 +56,28 @@ pub struct Consult {
     order: Option<V>,
 }
 
+/// Whether a model is asked on the user's ChatGPT plan.
+pub fn on_plan(id: &str) -> bool {
+    id.starts_with(PLAN)
+}
+
 fn words(v: &V, key: &str) -> String {
     text(&v[key]).to_owned()
 }
 
 impl Consult {
     pub fn ready(&self) -> bool {
-        self.view["key"] == true && !list(&self.view["models"]).is_empty()
+        !list(&self.view["models"]).is_empty()
+    }
+
+    /// There is a key or a sign-in.
+    pub fn connected(&self) -> bool {
+        self.view["key"] == true || self.view["chatgpt"]["on"] == true
+    }
+
+    /// A sign-in waits for the browser.
+    pub fn signing(&self) -> bool {
+        self.view["chatgpt"]["signing"] == true
     }
 
     pub fn workflow(&self) -> &V {
@@ -98,6 +120,10 @@ impl Consult {
         let ok = match answer {
             Ok(v) => {
                 self.problem = words(&v, "problem");
+                self.visit = v["visit"].as_str().filter(|u| u.starts_with("https://")).map(str::to_owned);
+                if (&v["key"], &v["chatgpt"]["on"]) != (&self.view["key"], &self.view["chatgpt"]["on"]) {
+                    self.all = V::Null;
+                }
                 self.view = v;
                 true
             }
@@ -151,16 +177,16 @@ pub fn held_before(turns: &[V]) -> bool {
 }
 
 impl State {
-    pub(crate) fn refresh_consult(&mut self, then: impl FnOnce(&mut State) + 'static) {
+    pub fn refresh_consult(&mut self, then: impl FnOnce(&mut State) + 'static) {
         self.request("agent:request", json!(["GET", ROUTE]), |s, r| {
             if !s.consult.busy && s.consult.took(r) {
-                s.consult_limits();
+                s.find_consult_models();
                 then(s);
             }
         });
     }
     /// The fields of the limits show what the Agent holds.
-    fn consult_limits(&mut self) {
+    pub(crate) fn consult_limits(&mut self) {
         for (field, key) in [(ONCE, "once"), (MONTH, "month")] {
             let dollars = plain(&self.consult.view[key]);
             self.fields.insert(field, dollars);
@@ -173,6 +199,7 @@ impl State {
         self.request("agent:request", json!(["POST", format!("{ROUTE}{route}"), body]), move |s, r| {
             s.consult.busy = false;
             if s.consult.took(r) {
+                s.find_consult_models();
                 then(s);
             }
         });
@@ -185,20 +212,32 @@ impl State {
         }
         self.change_consult("/key", json!({"key": key}), |s| {
             s.fields.insert(KEY, String::new());
-            s.find_consult_models();
         });
     }
     pub fn forget_consult_key(&mut self) {
         self.change_consult("/key", json!({"key": ""}), |_| {});
     }
-    /// Load the list the search looks in.
-    pub fn find_consult_models(&mut self) {
-        if !self.consult.all.is_null() {
+    pub fn sign_in_consult(&mut self, another: bool) {
+        self.change_consult("/sign-in", json!({"another": another}), |_| {});
+    }
+    pub fn leave_consult(&mut self) {
+        self.change_consult("/sign-in/leave", json!({}), |_| {});
+    }
+    pub fn sign_out_consult(&mut self) {
+        self.change_consult("/sign-out", json!({}), |_| {});
+    }
+    /// Load the list that the search on the page looks in.
+    fn find_consult_models(&mut self) {
+        let c = &mut self.consult;
+        if self.page != Page::Addons || !c.connected() || !c.all.is_null() || std::mem::replace(&mut c.finding, true) {
             return;
         }
-        self.request("agent:request", json!(["GET", format!("{ROUTE}/models")]), |s, r| match r {
-            Ok(v) => s.consult.all = v,
-            Err(e) => s.consult.problem = e,
+        self.request("agent:request", json!(["GET", format!("{ROUTE}/models")]), |s, r| {
+            s.consult.finding = false;
+            match r {
+                Ok(v) => s.consult.all = v,
+                Err(e) => s.consult.problem = e,
+            }
         });
     }
     pub fn pick_consult_model(&mut self, id: &str, on: bool) {
@@ -405,6 +444,10 @@ mod tests {
         s.outbox.clear();
         s
     }
+    fn answer(s: &mut State, v: &V) {
+        let id = s.outbox.pop().unwrap()["id"].clone();
+        s.receive(json!({"id": id, "reply": {"ok": true, "value": v}}));
+    }
     fn body(s: &mut State) -> V {
         let sent = s.outbox.iter().find(|r| text(&r["args"][1]).ends_with("/send")).expect("it was sent");
         sent["args"][2].clone()
@@ -464,6 +507,7 @@ mod tests {
     #[test]
     fn a_key_leaves_the_field_once_it_is_kept_and_models_are_found_by_their_words() {
         let mut s = State::default();
+        s.page = Page::Addons;
         s.fields.insert(KEY, " k ".into());
         s.save_consult_key();
         assert_eq!(s.outbox[0]["args"], json!(["POST", "/a/v1/consult/key", {"key": "k"}]));
@@ -476,5 +520,23 @@ mod tests {
         s.fields.insert(ONCE, "x".into());
         s.save_consult_limits();
         assert!(s.consult.problem.contains("dollars") && s.outbox.len() == 2);
+    }
+
+    #[test]
+    fn a_sign_in_opens_one_page_and_brings_its_models() {
+        let mut s = State::default();
+        s.page = Page::Addons;
+        s.sign_in_consult(false);
+        let mut v =
+            json!({"key": false, "models": [], "chatgpt": {"on": false, "signing": true}, "visit": "https://x"});
+        answer(&mut s, &v);
+        assert!(s.consult.visit.take().is_some() && s.consult.signing() && s.outbox.is_empty());
+        v["chatgpt"] = json!({"on": true, "signing": false});
+        v["visit"] = V::Null;
+        s.refresh_consult(|_| {});
+        answer(&mut s, &v);
+        assert!(s.consult.visit.is_none() && s.consult.connected() && !s.consult.ready());
+        assert_eq!(s.outbox.pop().unwrap()["args"][1], "/a/v1/consult/models");
+        assert!(on_plan("chatgpt:big") && !on_plan("openrouter:openai/big"));
     }
 }

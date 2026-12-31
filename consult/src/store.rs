@@ -1,6 +1,8 @@
-//! What is kept of Consult between chats: the key, the chosen models, the limits and what was spent. It is one file
-//! that only the user can read.
+//! What is kept of Consult between chats: the key, the sign-in, the chosen models, the limits and what
+//! was spent. It is one file that only the user can read.
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -8,19 +10,26 @@ use basalt_common::util::{read_private_text, write_private};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::task::AbortHandle;
 
 use crate::catalog::{self, Model};
+use crate::chatgpt::{self, Login, Place};
 use crate::connect::{self, Answer, Ask};
 use crate::roles::{self, Role};
 
 /// The prices are read again after this long.
 const FRESH: Duration = Duration::from_secs(6 * 3600);
+/// The connections, as they stand before the id of a model.
+const OPENROUTER: &str = "openrouter";
+const CHATGPT: &str = "chatgpt";
 pub const MODELS_MAX: usize = 8;
+static NUMBER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 struct Saved {
     openrouter: String,
+    chatgpt: Login,
     /// The models the user picked to ask from.
     models: Vec<String>,
     /// The roles the user wrote.
@@ -36,8 +45,23 @@ struct Saved {
 
 impl Default for Saved {
     fn default() -> Self {
-        let (openrouter, models, roles, groups) = Default::default();
-        Saved { openrouter, models, roles, groups, once: 1., month: 20., private: true, spent: Spent::default() }
+        let (openrouter, chatgpt, models, roles, groups, spent) = Default::default();
+        Saved { openrouter, chatgpt, models, roles, groups, once: 1., month: 20., private: true, spent }
+    }
+}
+
+impl Saved {
+    fn connected(&self, to: &str) -> bool {
+        match to {
+            OPENROUTER => !self.openrouter.is_empty(),
+            CHATGPT => self.chatgpt.is_in(),
+            _ => false,
+        }
+    }
+
+    /// The picked models whose connection is there.
+    fn picked(&self) -> impl Iterator<Item = &String> {
+        self.models.iter().filter(|m| catalog::split(m).is_some_and(|(to, _)| self.connected(to)))
     }
 }
 
@@ -64,12 +88,23 @@ pub struct Who {
     pub role: String,
 }
 
+/// The models of a connection, and when they were read.
+type List = (Instant, Arc<Vec<Model>>);
+
 pub struct Store {
     file: PathBuf,
     base: String,
+    openai: Place,
     http: Client,
     saved: Mutex<Saved>,
-    list: Mutex<Option<(Instant, Arc<Vec<Model>>)>>,
+    /// The models of each connection.
+    lists: Mutex<HashMap<&'static str, List>>,
+    /// The sign-in that waits for the browser, with its number.
+    signing: Mutex<Option<(u64, AbortHandle)>>,
+    /// What went wrong with the last one.
+    trouble: Mutex<String>,
+    /// Held while the sign-in changes: a token that renews another holds only once.
+    renewing: tokio::sync::Mutex<()>,
 }
 
 /// `2030-01` for a time in seconds since 1970, by the calendar of UTC.
@@ -90,17 +125,19 @@ fn now() -> String {
 
 impl Store {
     pub fn load(file: PathBuf) -> Result<Self, String> {
-        Self::at(file, connect::OPENROUTER.into())
+        Self::at(file, connect::OPENROUTER.into(), Place::default())
     }
 
-    /// With OpenRouter at another address: a test's own.
-    pub fn at(file: PathBuf, base: String) -> Result<Self, String> {
+    /// With the connections at other addresses: a test's own.
+    pub fn at(file: PathBuf, base: String, openai: Place) -> Result<Self, String> {
         let saved = match read_private_text(&file) {
             Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", file.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
             Err(e) => return Err(format!("{}: {e}", file.display())),
         };
-        Ok(Store { file, base, http: connect::client(), saved: Mutex::new(saved), list: Mutex::new(None) })
+        let (http, saved) = (connect::client(), Mutex::new(saved));
+        let (lists, signing, trouble, renewing) = Default::default();
+        Ok(Store { file, base, openai, http, saved, lists, signing, trouble, renewing })
     }
 
     fn change(&self, f: impl FnOnce(&mut Saved)) -> Result<(), String> {
@@ -114,8 +151,7 @@ impl Store {
 
     /// Whether there is anyone to ask.
     pub fn ready(&self) -> bool {
-        let s = self.saved.lock().unwrap();
-        !s.openrouter.is_empty() && !s.models.is_empty()
+        self.saved.lock().unwrap().picked().next().is_some()
     }
 
     /// Keep the key once OpenRouter took it; an empty one takes the old one away.
@@ -130,20 +166,122 @@ impl Store {
         self.change(|s| s.openrouter = key.to_owned())
     }
 
-    /// Every model there is, from the last few hours.
-    pub async fn models(&self) -> Result<Arc<Vec<Model>>, String> {
-        if let Some((at, list)) = &*self.list.lock().unwrap() {
+    /// Begin to sign in to ChatGPT, to the same account as before or to `another`. Answers with the page to open.
+    pub async fn sign_in(self: &Arc<Self>, another: bool) -> Result<String, String> {
+        self.leave();
+        self.change(|s| s.chatgpt.prepare(another))?;
+        let login = self.saved.lock().unwrap().chatgpt.clone();
+        let begun = chatgpt::begin(&self.http, &self.openai, login).await?;
+        let mut signing = self.signing.lock().unwrap();
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let store = self.clone();
+        let task = tokio::spawn(async move {
+            let done = begun.waits.end().await;
+            store.signed(number, done).await
+        });
+        *signing = Some((number, task.abort_handle()));
+        Ok(begun.url)
+    }
+
+    async fn signed(&self, number: u64, done: Result<Login, String>) {
+        let _one = self.renewing.lock().await;
+        let mut signing = self.signing.lock().unwrap();
+        if signing.as_ref().is_none_or(|(n, _)| *n != number) {
+            return;
+        }
+        *signing = None;
+        self.lists.lock().unwrap().remove(CHATGPT);
+        let kept = done.and_then(|login| self.change(|s| s.chatgpt = login));
+        *self.trouble.lock().unwrap() = kept.err().unwrap_or_default();
+    }
+
+    /// Stop waiting for the browser.
+    pub fn leave(&self) {
+        if let Some((_, task)) = self.signing.lock().unwrap().take() {
+            task.abort();
+        }
+        self.trouble.lock().unwrap().clear();
+    }
+
+    pub async fn sign_out(&self) -> Result<(), String> {
+        self.leave();
+        let _one = self.renewing.lock().await;
+        let login = self.saved.lock().unwrap().chatgpt.clone();
+        self.change(|s| s.chatgpt = login.out())?;
+        self.lists.lock().unwrap().remove(CHATGPT);
+        let told = chatgpt::revoke(&self.http, &self.openai, &login).await;
+        *self.trouble.lock().unwrap() = told.err().unwrap_or_default();
+        Ok(())
+    }
+
+    /// A token for ChatGPT that holds, renewed when the last one ends.
+    async fn token(&self) -> Result<String, String> {
+        let _one = self.renewing.lock().await;
+        let login = self.saved.lock().unwrap().chatgpt.clone();
+        if let Some(t) = login.token() {
+            return Ok(t.to_owned());
+        }
+        if !login.is_in() {
+            return Err("Sign in to ChatGPT on the Add-ons page first.".into());
+        }
+        match chatgpt::renew(&self.http, &self.openai, &login).await {
+            Ok(new) => {
+                self.change(|s| s.chatgpt = new.clone())?;
+                new.token().map(str::to_owned).ok_or_else(|| "ChatGPT gave a token that has ended already.".into())
+            }
+            Err(r) => {
+                if r.gone {
+                    self.change(|s| s.chatgpt = login.out())?;
+                }
+                Err(r.why)
+            }
+        }
+    }
+
+    /// The models of one connection, from the last few hours.
+    async fn list(&self, of: &'static str) -> Result<Arc<Vec<Model>>, String> {
+        if let Some((at, list)) = self.lists.lock().unwrap().get(of) {
             if at.elapsed() < FRESH {
                 return Ok(list.clone());
             }
         }
-        let list = Arc::new(catalog::openrouter(&connect::openrouter_models(&self.http, &self.base).await?));
-        *self.list.lock().unwrap() = Some((Instant::now(), list.clone()));
+        let list = Arc::new(match of {
+            CHATGPT => chatgpt::models(&self.http, &self.openai, &self.token().await?).await?,
+            _ => catalog::openrouter(&connect::openrouter_models(&self.http, &self.base).await?),
+        });
+        self.lists.lock().unwrap().insert(of, (Instant::now(), list.clone()));
+        Ok(list)
+    }
+
+    /// Every model there is, and what kept some of them away.
+    pub async fn all_models(&self) -> (Vec<Model>, Vec<String>) {
+        let (mut out, mut problems) = (vec![], vec![]);
+        for to in [CHATGPT, OPENROUTER] {
+            if self.saved.lock().unwrap().connected(to) {
+                match self.list(to).await {
+                    Ok(list) => out.extend(list.iter().cloned()),
+                    Err(e) => problems.push(e),
+                }
+            }
+        }
+        (out, problems)
+    }
+
+    /// Every model there is; an error only when there is none.
+    pub async fn models(&self) -> Result<Vec<Model>, String> {
+        let (list, problems) = self.all_models().await;
+        if list.is_empty() && !problems.is_empty() {
+            return Err(problems.join("\n"));
+        }
         Ok(list)
     }
 
     pub async fn model(&self, id: &str) -> Result<Model, String> {
-        let found = self.models().await?.iter().find(|m| m.id == id).cloned();
+        let list = match catalog::split(id) {
+            Some((CHATGPT, _)) => self.list(CHATGPT).await?,
+            _ => self.list(OPENROUTER).await?,
+        };
+        let found = list.iter().find(|m| m.id == id).cloned();
         found.ok_or_else(|| format!("{id} is not offered any more. Take it off the list on the Add-ons page."))
     }
 
@@ -161,7 +299,7 @@ impl Store {
     }
 
     pub fn picked(&self) -> Vec<String> {
-        self.saved.lock().unwrap().models.clone()
+        self.saved.lock().unwrap().picked().cloned().collect()
     }
 
     /// Change `once`, `month` or `private`.
@@ -244,16 +382,19 @@ impl Store {
         write: u64,
         wrote: impl FnMut(usize),
     ) -> Result<Answer, String> {
-        let Some(("openrouter", model)) = catalog::split(id) else { return Err(format!("{id} is no model")) };
+        let Some((to, model)) = catalog::split(id) else { return Err(format!("{id} is no model")) };
         let (key, private) = {
             let s = self.saved.lock().unwrap();
             (s.openrouter.clone(), s.private)
         };
+        let ask = Ask { model, role, messages, write, private };
+        if to == CHATGPT {
+            return chatgpt::ask(&self.http, &self.openai, &self.token().await?, &ask, wrote).await;
+        }
         if key.is_empty() {
             return Err("Enter a key for OpenRouter on the Add-ons page first.".into());
         }
         let about = self.model(id).await?;
-        let ask = Ask { model, role, messages, write, private };
         let mut answer = connect::openrouter(&self.http, &self.base, &key, &ask, wrote).await?;
         let cost = answer.cost.unwrap_or_else(|| about.cost(answer.read, answer.written));
         answer.cost = Some(cost);
@@ -265,12 +406,15 @@ impl Store {
     pub fn view(&self) -> Value {
         let left = self.left();
         let s = self.saved.lock().unwrap();
-        let list = self.list.lock().unwrap().as_ref().map(|(_, l)| l.clone()).unwrap_or_default();
-        let named = |id: &String| match list.iter().find(|m| m.id == *id) {
+        let lists = self.lists.lock().unwrap();
+        let named = |id: &String| match lists.values().flat_map(|(_, l)| l.iter()).find(|m| m.id == *id) {
             Some(m) => json!(m),
             None => json!({"id": id, "name": catalog::split(id).map_or(id.as_str(), |x| x.1)}),
         };
-        json!({"key": !s.openrouter.is_empty(), "models": s.models.iter().map(named).collect::<Vec<_>>(),
+        let chatgpt = json!({"on": s.chatgpt.is_in(), "known": s.chatgpt.is_known(), "email": s.chatgpt.email,
+            "signing": self.signing.lock().unwrap().is_some()});
+        json!({"key": !s.openrouter.is_empty(), "chatgpt": chatgpt, "problem": *self.trouble.lock().unwrap(),
+            "models": s.picked().map(named).collect::<Vec<_>>(),
             "own_roles": s.roles, "roles": roles::built_in().iter().chain(&s.roles).collect::<Vec<_>>(),
             "groups": s.groups, "once": s.once, "month": s.month, "left": left, "private": s.private,
             "workflows": crate::workflows::ALL})
@@ -308,7 +452,7 @@ mod tests {
     async fn the_key_is_kept_and_never_shown_and_what_is_spent_counts() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("consult.json");
-        let s = Store::at(file.clone(), openrouter().await).unwrap();
+        let s = Store::at(file.clone(), openrouter().await, Place::default()).unwrap();
         assert!(!s.ready());
         s.set_key(" top-secret ").await.unwrap();
         s.pick("openrouter:a/b", true).unwrap();
@@ -319,7 +463,7 @@ mod tests {
         let a = s.ask("openrouter:a/b", "r", &messages, 5, |_| {}).await.unwrap();
         assert!((a.cost.unwrap() - 0.2).abs() < 1e-9);
         // another start reads it back
-        let again = Store::at(file.clone(), "http://127.0.0.1:9".into()).unwrap();
+        let again = Store::at(file.clone(), "http://127.0.0.1:9".into(), Place::default()).unwrap();
         assert!((again.left() - 19.8).abs() < 1e-9 && again.ready());
         #[cfg(unix)]
         {
@@ -333,7 +477,8 @@ mod tests {
     #[test]
     fn limits_roles_and_groups_are_checked() {
         let dir = tempfile::tempdir().unwrap();
-        let s = Store::at(dir.path().join("c.json"), String::new()).unwrap();
+        let s = Store::at(dir.path().join("c.json"), String::new(), Place::default()).unwrap();
+        s.change(|s| s.openrouter = "k".into()).unwrap();
         assert!(s.limits(Some(-1.), None, None).is_err() && s.limits(Some(f64::NAN), None, None).is_err());
         s.limits(Some(0.5), None, Some(false)).unwrap();
         assert_eq!((s.once(), &s.view()["private"]), (0.5, &json!(false)));

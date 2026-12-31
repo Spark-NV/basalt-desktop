@@ -56,13 +56,14 @@ pub(super) fn tool_row(tool: &V, of: &str, cx: &Cx, allow: impl Fn(&mut State, &
 }
 
 impl Desktop {
-    /// Open the page of a sign-in, and look at the servers and plugins again while the page shows one that
-    /// starts or waits.
+    /// Open the page of a sign-in, and look at everything again while the page shows a server, a plugin or a
+    /// sign-in that starts or waits.
     pub(super) fn sync_mcp(&mut self, w: &mut Window, cx: &mut Cx) {
-        if let Some(url) = self.s.mcp.visit.take() {
+        for url in [self.s.mcp.visit.take(), self.s.consult.visit.take()].into_iter().flatten() {
             cx.open_url(&url);
         }
-        if self.s.page != Page::Addons || !(self.s.mcp.starting() || self.s.plugins.starting()) {
+        let waits = self.s.mcp.starting() || self.s.plugins.starting() || self.s.consult.signing();
+        if self.s.page != Page::Addons || !waits {
             self.mcp_clock = None;
         } else if self.host.is_some() && self.mcp_clock.is_none() {
             self.mcp_clock = Some(cx.spawn_in(w, async move |this, cx| {
@@ -71,6 +72,7 @@ impl Desktop {
                     ui.mcp_clock = None;
                     ui.s.refresh_mcp();
                     ui.s.refresh_plugins();
+                    ui.s.refresh_consult(|_| {});
                     ui.sync(w, cx)
                 });
             }));

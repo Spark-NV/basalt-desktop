@@ -7,6 +7,7 @@ pub mod context;
 pub mod docs;
 pub mod entry_edit;
 pub mod fetch;
+pub mod loopback;
 pub mod packs;
 pub mod realpath;
 pub mod remove;

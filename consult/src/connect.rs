@@ -43,7 +43,7 @@ pub fn client() -> Client {
     b.redirect(reqwest::redirect::Policy::none()).build().expect("TLS client")
 }
 
-fn short(text: &str) -> String {
+pub(crate) fn short(text: &str) -> String {
     text.chars().take(ERROR_MAX).collect()
 }
 
@@ -61,7 +61,7 @@ fn refused(status: u16, body: &str) -> String {
     why.trim().to_owned()
 }
 
-fn unreachable(e: &reqwest::Error) -> String {
+pub(crate) fn unreachable(e: &reqwest::Error) -> String {
     if e.is_timeout() { "It took too long to answer." } else { "It could not be reached." }.into()
 }
 

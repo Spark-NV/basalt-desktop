@@ -235,7 +235,10 @@ async fn allowed(
     left_out: &[String],
 ) -> Result<Option<String>, String> {
     let sum = |f: fn(&Share) -> f64| experts.iter().map(|e| f(&e.share)).sum::<f64>();
-    let who = |e: &Expert| json!({"name": e.model.name, "role": e.role.name, "about": e.share.about});
+    let who = |e: &Expert| {
+        let plan = e.model.id.starts_with("chatgpt:");
+        json!({"name": e.model.name, "role": e.role.name, "about": e.share.about, "plan": plan})
+    };
     let card = json!({"id": format!("a_{}", &basalt_common::util::random_token()[..12]), "kind": "consult",
         "title": job.title, "ask": job.ask, "who": experts.iter().map(who).collect::<Vec<_>>(),
         "files": files.iter().map(|f| json!({"path": f.path, "size": f.text.len()})).collect::<Vec<_>>(),

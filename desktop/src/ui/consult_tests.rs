@@ -35,7 +35,20 @@ fn the_page_takes_a_key_and_then_models_and_limits(cx: &mut TestAppContext) {
         ui.s.fields.insert("consult-key", "k".into());
         ui.s.outbox.clear();
     });
-    assert!(cx.debug_bounds("consult-limits-card").is_none());
+    assert!(cx.debug_bounds("consult-limits-card").is_none() && cx.debug_bounds("consult-another").is_none());
+    press(cx, "consult-sign-in");
+    change(&ui, cx, |ui| {
+        assert_eq!(ui.s.outbox.pop().unwrap()["args"][1], "/a/v1/consult/sign-in");
+        ui.s.consult.busy = false;
+        ui.s.consult.view["chatgpt"] = json!({"known": true, "signing": true});
+    });
+    press(cx, "consult-leave");
+    change(&ui, cx, |ui| {
+        assert_eq!(ui.s.outbox.pop().unwrap()["args"][1], "/a/v1/consult/sign-in/leave");
+        ui.s.consult.busy = false;
+        ui.s.consult.view["chatgpt"] = json!({"on": true, "email": "a@example.com"});
+    });
+    assert!(cx.debug_bounds("consult-sign-out").is_some() && cx.debug_bounds("consult-usage").is_some());
     press(cx, "consult-key-save");
     change(&ui, cx, |ui| {
         assert_eq!(ui.s.outbox.pop().unwrap()["args"][1], "/a/v1/consult/key");

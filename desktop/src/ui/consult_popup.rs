@@ -7,7 +7,7 @@ use super::{
     shell::*,
     *,
 };
-use basalt_desktop::consult::{DETAILS, FILES, GROUP, HANDS_OFF, LIMIT, Pick, held_before};
+use basalt_desktop::consult::{DETAILS, FILES, GROUP, HANDS_OFF, LIMIT, Pick, held_before, on_plan};
 
 const HANDS_OFF_ABOUT: &str = "Your model gets clear what you want, shows you a brief once, then asks the others, \
                                builds, tests and checks by itself. You get the finished work and a report.";
@@ -40,8 +40,8 @@ impl Desktop {
             } else if c.view.is_null() {
                 c.problem.as_str()
             } else {
-                "Ask stronger models about bugs, features and plans. First add your OpenRouter key and choose the \
-                 models to ask from, on the Add-ons page."
+                "Ask stronger models about bugs, features and plans. First sign in to ChatGPT or add an \
+                 OpenRouter key, and choose the models to ask from, on the Add-ons page."
             };
             let open = action(cx, "consult-setup", dialog_accept("Open Add-ons"), |s| {
                 s.modal = None;
@@ -138,7 +138,10 @@ impl Desktop {
             .border_1()
             .border_color(rgb(if p.on { ACCENT } else { 0x45474d }))
             .when(p.on, |d| d.child(icon("check").size(px(12.)).text_color(rgb(ACCENT))));
-        let cost = c.cost(&p.model).map_or_else(String::new, about);
+        let cost = match c.cost(&p.model) {
+            _ if on_plan(&p.model) => "on your plan".into(),
+            cost => cost.map_or_else(String::new, about),
+        };
         let face = row().flex_1().min_w_0().h(px(32.)).gap(px(10.)).child(mark);
         let face = face.child(label(name, 14., if p.on { FG } else { SOFT }).flex_1().min_w_0().truncate());
         let tick = press(cx, format!("consult-tick-{i}"), face, move |s| s.tick_consult(i)).flex_1().min_w_0();
@@ -168,11 +171,10 @@ impl Desktop {
         if hands_off {
             return "You approve its brief before anything is sent. It stops and asks at the limit.".into();
         }
-        let all: f64 = c.asked().filter_map(|p| c.cost(&p.model)).sum();
-        format!(
-            "All together {} for a middling amount of code. You see the exact files and the cost before anything is \
-            sent.",
-            about(all)
-        )
+        let sent = "You see the exact files and the cost before anything is sent.";
+        match c.asked().filter_map(|p| c.cost(&p.model)).sum::<f64>() {
+            all if all > 0. => format!("All together {} for a middling amount of code. {sent}", about(all)),
+            _ => sent.into(),
+        }
     }
 }

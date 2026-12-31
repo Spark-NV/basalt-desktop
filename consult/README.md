@@ -11,11 +11,19 @@ under the Apache License 2.0, kept in `LICENSE-pal`.
 - `workflows.rs`: what one can consult about, as data: what the models are told, their usual roles, what is sent, and
   what the local model does with the answers
 - `roles.rs` and `roles/`: who a model is asked to be
-- `store.rs`: the key, the picked models, the limits, own roles and groups, and what was spent, in a file that only the
+- `store.rs`: the key, the sign-in, the picked models, the limits, own roles and groups, and what was spent, in a file that only the
   user can read
 - `catalog.rs` and `budget.rs`: prices, and how long each answer may be so that a consultation stays below its limit
 - `pack.rs`: the files as they are sent; files that git ignores or that look like secrets stay out
-- `connect.rs`: the requests to a provider
+- `connect.rs`: the requests to OpenRouter
+- `chatgpt.rs`: signing in with ChatGPT and asking models on the user's plan
+
+## Connections
+
+- OpenRouter: a key, paid by use. "Private providers only" sends `data_collection: deny` with every request.
+- ChatGPT: OpenAI's [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source) for open source
+  apps. The browser comes back to a port of 127.0.0.1, so it has to run on the computer of the Agent. What is asked
+  counts on the user's plan and costs no dollars; nothing is stored at OpenAI by the request (`store: false`).
 
 ## One consultation
 

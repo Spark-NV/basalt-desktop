@@ -66,10 +66,10 @@ async fn rig(replies: Vec<String>, consult: Value) -> Rig {
     std::fs::write(dir.path().join(".env"), "KEY=1\n").unwrap();
     let (base, heard) = outside().await;
     let mut app = App::new(Paths::new(data.path().to_path_buf(), None), "box".into(), "tok".into()).unwrap();
-    let store = Store::at(data.path().join("c.json"), base).unwrap();
+    let store = Store::at(data.path().join("c.json"), base, Default::default()).unwrap();
     store.set_key("k").await.unwrap();
     store.pick("openrouter:a/good", true).unwrap();
-    Arc::get_mut(&mut app).unwrap().consult = store;
+    Arc::get_mut(&mut app).unwrap().consult = Arc::new(store);
     let model = Model { ep, name: "m".into(), think: None, max_context: 100_000, tz_min: 0 };
     let ctx = Ctx::new(app.clone(), model, Settings::default());
     let turns = Turns::new(vec![json!({"role": "user", "content": "find the bug", "consult": consult})], None);

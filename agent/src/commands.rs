@@ -59,11 +59,15 @@ pub async fn started(app: &App, chat: &str, message: &str) -> Result<Value, Stri
     let Some(rest) = message.strip_prefix('/') else {
         return Ok(crate::plugins::prompt(app, project, chat, message).await);
     };
-    if crate::addons::named(message, &app.addons.active(project)).is_some() {
-        return Ok(Value::Null);
-    }
     let (command, typed) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     let fetch = async {
+        // it goes before a skill of the same name, which its plugin may well have
+        if let Some(text) = crate::plugins::command(app, project, chat, command, typed).await {
+            return Ok(json!({"id": command, "text": text?, "instead": true}));
+        }
+        if crate::addons::named(message, &app.addons.active(project)).is_some() {
+            return Ok(Value::Null);
+        }
         if let Some((_, server, prompt)) = offered(app, project).into_iter().find(|o| o.0 == command) {
             let args = prompt.fill(command, typed)?;
             let want = crate::mcp::want(app, &server, project);
@@ -73,9 +77,6 @@ pub async fn started(app: &App, chat: &str, message: &str) -> Result<Value, Stri
                 return Err(format!("/{command} answered nothing to ask"));
             }
             return Ok(json!({"id": command, "text": text, "instead": true}));
-        }
-        if let Some(text) = crate::plugins::command(app, project, chat, command, typed).await {
-            return Ok(json!({"id": command, "text": text?, "instead": true}));
         }
         let failed = |e| format!("Unable to load skill {command}: {e}");
         let Some(skill) = crate::served::find(app, project, command).await.map_err(failed)? else {

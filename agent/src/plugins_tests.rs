@@ -16,6 +16,8 @@ export default {
     })
     await ctx.command.transform((c) => c.add({ name: "review", description: "Reviews",
       execute: ({ sessionID, prompt }) => ctx.session.prompt({ sessionID, text: `Review ${prompt.text}` }) }))
+    await ctx.skill.transform((s) => s.add({ id: "review", name: "review", description: "Of the same name",
+      path: "/nowhere/review/SKILL.md", content: "The skill." }))
     await ctx.skill.transform((s) => s.add({ id: "kind", name: "kind", description: "How to be kind",
       path: "/nowhere/kind/SKILL.md", content: "Be kind." }))
     await ctx.tool.hook("execute.before", (e) => {
@@ -88,8 +90,6 @@ async fn a_command_and_the_prompt_hook_change_what_is_asked() {
     let r = rig(vec![]).await;
     plugin(&r).await;
     let f = r.app.work.add(r.dir.path().to_str().unwrap()).unwrap();
-    let names = crate::commands::names(&r.app, Some(&f.path));
-    assert_eq!(names, [json!({"id": "review", "description": "Reviews"})]);
     let (l, app) = (tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), r.app.clone());
     let base = format!("http://{}/a/v1", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, crate::api::router(app)).await.unwrap() });
@@ -98,6 +98,10 @@ async fn a_command_and_the_prompt_hook_change_what_is_asked() {
         let request = client.post(format!("{base}{path}")).json(&body).bearer_auth("tok");
         request.send().await.unwrap().json().await.unwrap()
     };
+    let names = client.get(format!("{base}/addons/names?folder={}", f.id)).bearer_auth("tok").send().await.unwrap();
+    let names: Value = names.json().await.unwrap();
+    let kind = json!({"id": "kind", "description": "How to be kind"});
+    assert_eq!(names["skills"], json!([kind, {"id": "review", "description": "Reviews"}]), "each name once");
     let chat = post("/chats", json!({"folder": {"path": f.path}})).await;
     let id = chat["id"].as_str().unwrap();
     let s = r.app.session(id).unwrap();

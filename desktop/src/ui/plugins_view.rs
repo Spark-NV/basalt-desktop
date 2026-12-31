@@ -92,6 +92,7 @@ impl Desktop {
             "off" if count.is_empty() && can.is_empty() => wrapped("Starts with your next message", SOFT),
             _ if count.is_empty() && can.is_empty() => wrapped("It offers nothing Basalt can use", SOFT),
             _ if count.is_empty() => wrapped("Running", SOFT),
+            _ if tokens(plugin) == 0 => wrapped(count.clone(), SOFT),
             _ => wrapped(format!("{count}, about {} tokens of every chat", tokens(plugin)), SOFT),
         };
         let mut words = col().flex_1().min_w_0().child(line_name(name.clone())).child(state);
@@ -108,7 +109,7 @@ impl Desktop {
         }
         if on && needs {
             let parts: Vec<&str> = list(&self.s.plugins.view["parts"]).iter().map(text).collect();
-            let parts = format!("These are {} from npm, about 80 MB.", joined(&parts));
+            let parts = format!("These are {} from npm, about 140 MB.", joined(&parts));
             words = words.child(wrapped(parts, DIM));
         }
         let of = |f: fn(&mut State, &str)| {

@@ -229,7 +229,9 @@ async fn names(State(app): S, Query(q): Query<Of>) -> R {
     let project = folder.as_ref().map(|f| f.path.as_path());
     let active = app.addons.active(project);
     let mut list: Vec<Value> = active.iter().map(|s| json!({"id": s.id, "description": s.description})).collect();
-    list.extend(crate::commands::names(&app, project));
+    let more = crate::commands::names(&app, project);
+    list.retain(|s| !more.iter().any(|c| c["id"] == s["id"]));
+    list.extend(more);
     Ok(Json(json!({"skills": list})))
 }
 

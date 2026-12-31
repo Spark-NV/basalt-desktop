@@ -103,6 +103,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::folders::routes())
         .merge(crate::browse::routes())
         .merge(crate::addons::routes())
+        .merge(crate::mcp::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(middleware::from_fn(plain_too_large))
         .with_state(app)
@@ -525,7 +526,7 @@ fn reply(
         ("none", _) => agents::talk(&settings),
         _ => None,
     };
-    let agent = if salty { agent } else { crate::addons::equip(app, agent, projects::path(&saved)) };
+    let agent = if salty { agent } else { crate::addons::equip(app, agent, projects::path(&saved), b.vision) };
     if let Some(n) = b.from {
         s.turns.truncate(n);
         if !s.turns.queued(Queue::is_empty) {
@@ -713,6 +714,9 @@ struct Decide {
     /// Allow always, for a command: the prefix that runs without asking from now on (it must start the command).
     #[serde(default)]
     prefix: Option<String>,
+    /// Allow always, for a tool of an MCP server.
+    #[serde(default)]
+    always: bool,
     #[serde(default)]
     reason: String,
 }
@@ -724,7 +728,8 @@ async fn decide(State(app): S, Path(id): Path<String>, Json(b): Json<Decide>) ->
         Some(p) if b.approve => Some(app.work.check_prefix(&b.id, p)?),
         _ => None,
     };
-    let known = c.is_some_and(|c| c.decide(&b.id, Decision { yes: b.approve, prefix, reason: b.reason }));
+    let known =
+        c.is_some_and(|c| c.decide(&b.id, Decision { yes: b.approve, prefix, always: b.always, reason: b.reason }));
     if !known {
         return Err(format!("no waiting action {}", b.id).into());
     }

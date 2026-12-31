@@ -65,6 +65,8 @@ impl State {
         self.request("agent:request", json!(["GET", ROUTE]), |s, r| {
             s.addons.took(r);
         });
+        self.mcp.problem.clear();
+        self.refresh_mcp();
     }
 
     pub fn switch_skill(&mut self, path: &str, on: bool) {
@@ -127,6 +129,7 @@ mod tests {
         let mut s = State::default();
         s.enter_addons();
         answer(&mut s, json!({"ok":true,"value":view()}));
+        answer(&mut s, json!({"ok":true,"value":{"servers":[],"offered":[]}}));
         let groups = s.addons.groups();
         let shown: Vec<_> = groups.iter().map(|g| (g.project, g.skills.len())).collect();
         assert_eq!(shown, [(None, 2), (Some("site"), 1)]);

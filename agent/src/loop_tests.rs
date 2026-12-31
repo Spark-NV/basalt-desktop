@@ -322,8 +322,8 @@ async fn an_edit_waits_for_the_user_and_is_decided_once() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert_eq!(std::fs::read_to_string(r.dir.path().join("a.txt")).unwrap(), "old\n");
-    assert!(r.ctx.decide(&id, Decision { yes: true, prefix: None, reason: String::new() }));
-    assert!(!r.ctx.decide(&id, Decision { yes: true, prefix: None, reason: String::new() }));
+    assert!(r.ctx.decide(&id, Decision { yes: true, ..Decision::no() }));
+    assert!(!r.ctx.decide(&id, Decision { yes: true, ..Decision::no() }));
     assert_eq!(task.await.unwrap(), Outcome::Done);
     assert_eq!(std::fs::read_to_string(r.dir.path().join("a.txt")).unwrap(), "new\n");
     let t = r.turns.snapshot();
@@ -349,7 +349,7 @@ async fn a_write_is_planned_like_an_edit_and_reads_as_wrote() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert!(!r.dir.path().join("b.txt").exists());
-    assert!(r.ctx.decide(&id, Decision { yes: true, prefix: None, reason: String::new() }));
+    assert!(r.ctx.decide(&id, Decision { yes: true, ..Decision::no() }));
     assert_eq!(task.await.unwrap(), Outcome::Done);
     assert_eq!(std::fs::read_to_string(r.dir.path().join("b.txt")).unwrap(), "fresh\n");
     let t = r.turns.snapshot();

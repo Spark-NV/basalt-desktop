@@ -172,7 +172,7 @@ async fn a_file_grows_in_the_chat_and_reaches_the_disk_only_after_the_yes() {
     assert!(lengths.len() > 8 && lengths.is_sorted(), "{lengths:?}");
     assert!(screen.seen.iter().filter(|k| *k == "writing").count() > 8);
     assert_eq!(screen.brought, *lengths.last().unwrap(), "each piece goes out once");
-    assert!(r.ctx.decide(&id, Decision { yes: true, prefix: None, reason: String::new() }));
+    assert!(r.ctx.decide(&id, Decision { yes: true, ..Decision::no() }));
     assert_eq!(task.await.unwrap(), Outcome::Done);
     assert_eq!(std::fs::read_to_string(r.dir.path().join("src/new.txt")).unwrap(), text);
     assert_eq!(r.session.turns.writing(), json!([]));

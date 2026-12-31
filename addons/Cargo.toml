@@ -8,6 +8,7 @@ description = "Skills and MCP servers for the models of Basalt Desktop"
 publish = false
 
 [dependencies]
+base64 = "0.23.1"
 basalt-common = { path = "../common" }
 futures-util = "0.3.34"
 hex = "0.4.3"
@@ -20,6 +21,10 @@ serde_yaml_ng = "0.10.0"
 sha2 = "0.11.3"
 tempfile = "3.27.0"
 tokio = { version = "1.54.2", features = ["full"] }
+tokio-util = "0.7.20"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
 
 [dev-dependencies]
 axum = "0.8.9"

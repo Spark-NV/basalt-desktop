@@ -44,10 +44,20 @@ pub(super) fn description(call: &V, result: &V, live: bool, salty: bool, folder:
         "run" => ("Ran", "Running", "Run", "command", "run"),
         "ask" => ("Asked", "Asking", "Asks", "question", "ask"),
         "skill" => ("Used the skill", "Loading the skill", "Used the skill", "id", "puzzle"),
+        "list_mcp_resources" => ("Listed", "Listing", "List", "server", "folder"),
+        "read_mcp_resource" => ("Read", "Reading", "Read", "uri", "file"),
         "task" => ("Asked a subagent", "Asking a subagent", "Asked a subagent", "task", "search"),
         _ => (name, name, name, "", "gauge"),
     };
+    let mcp = &result["mcp"];
+    let (done, doing, ask, symbol) = match mcp.is_object() {
+        true => ("Used", "Using", "Use", "puzzle"),
+        false => (done, doing, ask, symbol),
+    };
     let mut target = text(&args[key]).to_owned();
+    if mcp.is_object() {
+        target = format!("{} from {}", text(&mcp["tool"]), text(&mcp["server"]));
+    }
     if target.is_empty() {
         target = text(&result["pending"][key]).into();
     }
@@ -61,6 +71,12 @@ pub(super) fn description(call: &V, result: &V, live: bool, salty: bool, folder:
             .join(" · ");
     } else if name == "search" && !text(&args["path"]).is_empty() {
         target.push_str(&format!(" in {}", text(&args["path"])));
+    } else if name == "list_mcp_resources" {
+        target = if target.is_empty() {
+            "the documents of your servers".into()
+        } else {
+            format!("the documents of {target}")
+        };
     } else if name == "list" {
         target = target.trim_start_matches("./").trim_end_matches('/').to_owned();
         if target.is_empty() || target == "." {
@@ -276,6 +292,9 @@ impl Desktop {
         let value = if let Some(out) = r["output"].as_str() {
             format!("$ {}\n{out}", text(&r["command"])).trim_end().into()
         } else {
+            // what went to a server shows above what it answered
+            let sent = if r["mcp"].is_object() { basalt_desktop::mcp::arguments(&args) } else { String::new() };
+            let result = if sent.is_empty() { result.to_owned() } else { format!("{sent}\n\n{result}") };
             let mut lines = result.split('\n');
             let mut value = lines.by_ref().take(60).collect::<Vec<_>>().join("\n");
             let extra = lines.count();

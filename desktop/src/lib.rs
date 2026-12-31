@@ -53,3 +53,4 @@ pub mod web_preview;
 pub mod bundle;
 pub mod card;
 pub mod host;
+pub mod mcp;

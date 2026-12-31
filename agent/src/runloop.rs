@@ -70,13 +70,15 @@ pub struct Decision {
     pub yes: bool,
     /// Allow always: commands that start with this prefix run without asking in this folder from now on.
     pub prefix: Option<String>,
-    /// Why the user denied it, for the model; may be empty.
+    /// Allow always, for a tool of an MCP server.
+    pub always: bool,
+    /// What the user wrote: why they denied it, for the model, or the answer to a server's question. May be empty.
     pub reason: String,
 }
 
 impl Decision {
     pub fn no() -> Self {
-        Decision { yes: false, prefix: None, reason: String::new() }
+        Decision { yes: false, prefix: None, always: false, reason: String::new() }
     }
 
     /// The answer to an edit that still waits when the chat goes to plan mode.

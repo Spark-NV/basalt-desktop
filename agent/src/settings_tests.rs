@@ -145,7 +145,7 @@ async fn a_subagents_edit_waits_in_the_chat_and_its_steps_show_under_the_task() 
     let steps = r.turns.snapshot()[2]["steps"].clone();
     assert_eq!(steps[0]["call"]["function"]["name"], "edit");
     assert_eq!(steps[0]["res"]["pending"]["path"], "a.txt");
-    assert!(r.ctx.decide(&id, Decision { yes: true, prefix: None, reason: String::new() }));
+    assert!(r.ctx.decide(&id, Decision { yes: true, ..Decision::no() }));
     assert_eq!(task.await.unwrap(), Outcome::Done);
     assert_eq!(std::fs::read_to_string(r.dir.path().join("a.txt")).unwrap(), "new\n");
     let t = r.turns.snapshot();

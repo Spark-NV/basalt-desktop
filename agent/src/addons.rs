@@ -24,9 +24,11 @@ type R = Result<Json<Value>, Bad>;
 const READS_FULL_PATHS: &str = "The files of a skill are read, listed and searched by their full path.";
 
 /// `agent` with the add-ons that are on for a chat in `project`. A plain chat, whose model may have no agent, gets one.
-pub fn equip(app: &App, agent: Option<Agent>, project: Option<&Path>) -> Option<Agent> {
+/// `pictures` when the model takes images.
+pub fn equip(app: &App, agent: Option<Agent>, project: Option<&Path>, pictures: bool) -> Option<Agent> {
     let active = app.addons.active(project);
-    if active.is_empty() {
+    let servers = crate::mcp::Offered::to(app, project, pictures);
+    if active.is_empty() && servers.is_empty() {
         return agent;
     }
     let mut agent = agent.unwrap_or(Agent {
@@ -37,30 +39,36 @@ pub fn equip(app: &App, agent: Option<Agent>, project: Option<&Path>) -> Option<
         serial_tasks: false,
         last_round: "",
         kind: Kind::Talk,
+        mcp: Default::default(),
     });
-    let guidance = skills::guidance(active.iter());
-    let parts = [Some(std::mem::take(&mut agent.prompt)), guidance, Some(READS_FULL_PATHS.into())];
-    agent.prompt = parts.into_iter().flatten().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
-    let words = |d: &str| json!({"type": "string", "description": d});
-    agent.tools.push(tool(
-        skills::TOOL,
-        skills::TOOL_DESCRIPTION,
-        json!({"id": words(skills::ID_DESCRIPTION)}),
-        &["id"],
-    ));
-    if agent.kind == Kind::Talk {
-        let path = words("Full path");
-        agent.tools.extend([
-            tool(
-                "read",
-                "Read a text file of a skill. Lines come numbered; read long files in parts.",
-                json!({"path": path, "from": {"type": "integer", "description": "First line, from 1"},
-                    "limit": {"type": "integer", "description": "How many lines"}}),
-                &["path"],
-            ),
-            tool("list", "List the files and subfolders of a skill.", json!({"path": path}), &["path"]),
-        ]);
+    let mut parts = vec![std::mem::take(&mut agent.prompt)];
+    if !active.is_empty() {
+        parts.extend(skills::guidance(active.iter()));
+        parts.push(READS_FULL_PATHS.into());
     }
+    parts.extend(servers.instructions());
+    agent.prompt = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
+    let words = |d: &str| json!({"type": "string", "description": d});
+    let path = words("Full path");
+    if !active.is_empty() {
+        let id = json!({"id": words(skills::ID_DESCRIPTION)});
+        agent.tools.push(tool(skills::TOOL, skills::TOOL_DESCRIPTION, id, &["id"]));
+    }
+    if agent.kind == Kind::Talk {
+        // also for what is kept of a long result
+        agent.tools.push(tool(
+            "read",
+            "Read a text file of a skill, or a result that was cut. Lines come numbered; read long files in parts.",
+            json!({"path": path, "from": {"type": "integer", "description": "First line, from 1"},
+                "limit": {"type": "integer", "description": "How many lines"}}),
+            &["path"],
+        ));
+        if !active.is_empty() {
+            let list = "List the files and subfolders of a skill.";
+            agent.tools.push(tool("list", list, json!({"path": path}), &["path"]));
+        }
+    }
+    servers.give(&mut agent);
     Some(agent)
 }
 

@@ -36,7 +36,7 @@ async fn a_model_is_told_of_a_skill_loads_it_and_reads_its_files() {
     let dir = skill(&own(&r), "deploy", "description: Puts it online");
     let f = r.app.work.add(r.dir.path().to_str().unwrap()).unwrap();
     let agent = || Some(agents::work(&f, "box", false, &Settings::default()));
-    let off = equip(&r.app, agent(), Some(&f.path)).unwrap();
+    let off = equip(&r.app, agent(), Some(&f.path), false).unwrap();
     assert_eq!((off.tools.len(), off.prompt), (9, agent().unwrap().prompt), "one that is off changes nothing");
     on(&r, &dir);
     let docs = dir.join("docs");
@@ -48,7 +48,7 @@ async fn a_model_is_told_of_a_skill_loads_it_and_reads_its_files() {
     let then = call_reply(&[("c", "read", &more), ("d", "search", &find), ("e", "list", &list), ("f", "read", &out)]);
     r.script.lock().unwrap().0 = vec![text_reply("done"), then, first];
     r.ctx.set_mode(Mode::Plan);
-    let agent = equip(&r.app, agent(), Some(&f.path)).unwrap();
+    let agent = equip(&r.app, agent(), Some(&f.path), false).unwrap();
     assert_eq!(run(&r.ctx, &r.turns, Some(&agent), true).await, Outcome::Done);
     let t = r.turns.snapshot();
     let said = |i: usize| t[i]["content"].as_str().unwrap();
@@ -68,10 +68,10 @@ async fn a_model_is_told_of_a_skill_loads_it_and_reads_its_files() {
 #[tokio::test]
 async fn a_plain_chat_gets_the_skill_and_its_files_and_nothing_else() {
     let r = rig(vec![]).await;
-    assert!(equip(&r.app, None, None).is_none());
+    assert!(equip(&r.app, None, None, false).is_none());
     let dir = skill(&own(&r), "deploy", "description: Puts it online");
     on(&r, &dir);
-    let agent = equip(&r.app, None, None).unwrap();
+    let agent = equip(&r.app, None, None, false).unwrap();
     assert_eq!((names(&json!(agent.tools)), &agent.kind), (vec!["skill", "read", "list"], &Kind::Talk));
     let more = json!({"path": dir.join("docs/more.md")}).to_string();
     let calls = call_reply(&[("a", "read", &more), ("b", "read", r#"{"path":"/etc/hostname"}"#), ("c", "run", "{}")]);

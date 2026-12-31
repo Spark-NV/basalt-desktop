@@ -123,6 +123,7 @@ pub struct State {
     pub bench: crate::benchmark::Benchmark,
     pub codebench: crate::codebench::CodeBench,
     pub addons: crate::addons::Addons,
+    pub mcp: crate::mcp::Mcp,
     pub composer: crate::composer::Composer,
     pub internet: crate::internet::Internet,
     pub mention: crate::message_box::Mention,

@@ -201,10 +201,15 @@ pub fn view(root: &Path, rel: &str) -> Result<Viewed, String> {
         return Err(format!("{rel} is {} MB, too big to look at", meta.len() >> 20));
     }
     let bytes = std::fs::read(&path).map_err(|e| format!("{rel}: {e}"))?;
-    let (img, jpeg, from) = if mime == Some("image/svg+xml") {
-        (draw_svg(&bytes, rel)?, false, None)
+    shown(&bytes, rel, mime == Some("image/svg+xml"))
+}
+
+/// The picture `bytes`, called `rel`, at the size and in the format a model gets it.
+pub fn shown(bytes: &[u8], rel: &str, svg: bool) -> Result<Viewed, String> {
+    let (img, jpeg, from) = if svg {
+        (draw_svg(bytes, rel)?, false, None)
     } else {
-        let (img, format) = raster(&bytes, rel)?;
+        let (img, format) = raster(bytes, rel)?;
         let (img, from) = scaled(img);
         (img, format == ImageFormat::Jpeg, from)
     };

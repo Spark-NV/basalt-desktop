@@ -40,6 +40,8 @@ pub struct Agent {
     /// Sent as the last round's system message, when the budget is used up.
     pub last_round: &'static str,
     pub kind: Kind,
+    /// The tools of it that MCP servers run.
+    pub mcp: crate::mcp::Offered,
 }
 
 impl Agent {
@@ -108,6 +110,7 @@ pub fn talk(st: &Settings) -> Option<Agent> {
         serial_tasks: false,
         last_round: "",
         kind: Kind::Talk,
+        mcp: Default::default(),
     })
 }
 
@@ -190,6 +193,7 @@ pub fn work(f: &Folder, machine: &str, vision: bool, st: &Settings) -> Agent {
         serial_tasks: st.subagents_edit,
         last_round: WORK_LAST_ROUND,
         kind: Kind::Work(f.clone()),
+        mcp: Default::default(),
     }
 }
 
@@ -233,6 +237,7 @@ pub fn subagent(f: &Folder, st: &Settings) -> Agent {
         serial_tasks: false,
         last_round: WORK_LAST_ROUND,
         kind: Kind::Sub(f.clone()),
+        mcp: Default::default(),
     }
 }
 
@@ -320,6 +325,7 @@ pub fn salty() -> Agent {
         serial_tasks: false,
         last_round: SALTY_LAST_ROUND,
         kind: Kind::Salty,
+        mcp: Default::default(),
     }
 }
 

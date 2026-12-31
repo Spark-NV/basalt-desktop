@@ -30,6 +30,9 @@ pub async fn exec(
     if let Some(answer) = crate::addons::exec(&ctx.app, agent, name, &args, turns, t, max) {
         return answer;
     }
+    if let Some(answer) = crate::mcp::exec(ctx, agent, name, &args, turns, t, max).await {
+        return answer;
+    }
     let folder = match &agent.kind {
         Kind::Salty => return salty(ctx, agent, name, &args, turns, t).await,
         Kind::Work(f) | Kind::Sub(f) => f,
@@ -124,7 +127,7 @@ async fn salty(
 /// any other.
 async fn task(ctx: &Arc<Ctx>, folder: &Folder, args: &Value, turns: &Arc<Turns>, t: usize, max: usize) -> String {
     let sub = Turns::following(vec![json!({"role": "user", "content": args["task"].as_str().unwrap_or("")})], turns, t);
-    let h = crate::addons::equip(&ctx.app, Some(agents::subagent(folder, &ctx.settings)), Some(&folder.path));
+    let h = crate::addons::equip(&ctx.app, Some(agents::subagent(folder, &ctx.settings)), Some(&folder.path), false);
     run(ctx, &sub, h.as_ref(), false).await;
     let (answer, steps) = sub.read(|v| {
         let last = v.iter().rev().find(|x| x["role"] == "assistant");
@@ -137,11 +140,16 @@ async fn task(ctx: &Arc<Ctx>, folder: &Folder, args: &Value, turns: &Arc<Turns>,
         (a, v.iter().filter(|x| x["role"] == "tool").count())
     });
     turns.edit(t, |x| x["note"] = json!(plural(steps, "step", "steps")));
-    if answer.len() <= max {
-        return answer;
+    kept(ctx, turns, t, "task", answer, max)
+}
+
+/// A result as the model gets it on turn `t`: one that is too long goes to a file it can read on in.
+pub fn kept(ctx: &Ctx, turns: &Arc<Turns>, t: usize, kind: &str, text: String, max: usize) -> String {
+    if text.len() <= max {
+        return text;
     }
-    let cut = crate::work::output::clip(&answer, max, None);
-    match ctx.app.outputs.save(&turns.chat(), "task", &answer) {
+    let cut = crate::work::output::clip(&text, max, None);
+    match ctx.app.outputs.save(&turns.chat(), kind, &text) {
         Ok(name) => {
             let rest = format!("{cut}\n[read {name} for all of it]");
             turns.edit(t, |x| x["full"] = json!(name));
@@ -175,7 +183,7 @@ fn output(
 
 /// Hold an edit or a command (`pending`: what the card shows, with its `id`) on turn `t` until the user decides. It
 /// stays on the turn with the decision, so the step still shows what was approved or denied. A stop denies it.
-async fn hold(ctx: &Arc<Ctx>, turns: &Arc<Turns>, t: usize, pending: Value) -> Result<Decision, String> {
+pub async fn hold(ctx: &Arc<Ctx>, turns: &Arc<Turns>, t: usize, pending: Value) -> Result<Decision, String> {
     let id = pending["id"].as_str().unwrap_or("").to_string();
     let (tx, rx) = oneshot::channel();
     let edit = pending["kind"] == "edit";

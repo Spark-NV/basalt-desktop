@@ -35,6 +35,16 @@ impl Outputs {
         Ok(o.name)
     }
 
+    /// Keep something that is not text in a file of its own, for commands to work with; answers its path.
+    pub fn save_file(&self, chat: &str, kind: &str, extension: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+        let dir = self.dir(chat)?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let _one = self.open.lock().unwrap();
+        let path = dir.join(format!("{kind}-{}.{extension}", make_room(&dir) + 1));
+        basalt_common::util::write_private(&path, bytes)?;
+        Ok(path)
+    }
+
     /// A new output to append to while a command runs. `kind` starts its name: `run` makes `output:run-1`, a `task` after
     /// it `output:task-2`. A number never comes back within a chat.
     pub fn open(&self, chat: &str, kind: &str) -> Result<Output, String> {

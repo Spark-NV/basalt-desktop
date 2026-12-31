@@ -6,14 +6,14 @@ use super::{
 };
 use basalt_desktop::addons::{Group, SOURCE};
 
-const DIM: u32 = 0x84878e;
+pub(super) const DIM: u32 = 0x84878e;
 
 /// A button or switch of this page, found by its name in tests.
-fn press(cx: &Cx, id: String, face: Div, f: impl Fn(&mut State) + 'static) -> Stateful<Div> {
+pub(super) fn press(cx: &Cx, id: String, face: Div, f: impl Fn(&mut State) + 'static) -> Stateful<Div> {
     let id = SharedString::from(id);
     action(cx, id.clone(), face, f).debug_selector(move || id.to_string())
 }
-fn wrapped(words: impl Into<SharedString>, color: u32) -> Div {
+pub(super) fn wrapped(words: impl Into<SharedString>, color: u32) -> Div {
     label(words, 13., color).line_height(px(20.))
 }
 
@@ -23,7 +23,7 @@ impl Desktop {
         let a = &s.addons;
         let pad = if workspace_width(s, window) < 680. { 16. } else { 32. };
         let title = label("Add-ons", 30., FG).font_family("BasaltSemibold").line_height(px(37.));
-        let about = "Skills teach your models how to do one kind of work. They work in every chat.";
+        let about = "Skills and MCP servers teach your models new things. What is on works in every chat.";
         let mut contents = col()
             .w_full()
             .max_w(px(936.))
@@ -38,6 +38,7 @@ impl Desktop {
         } else if a.problem.is_empty() {
             contents = contents.child(label("Looking for skills…", 14., SOFT));
         }
+        contents = contents.child(self.mcp_servers(cx));
         col()
             .relative()
             .overflow_hidden()

@@ -11,7 +11,10 @@ impl Desktop {
         let always = id.clone();
         let edit = p["kind"] == "edit";
         let title = |v: &V| {
-            if v["background"] == true {
+            if let Some(title) = Self::mcp_title(v) {
+                return title;
+            }
+            let title = if v["background"] == true {
                 "Wants to start a command in the background"
             } else if v["kind"] != "edit" {
                 "Wants to run a command"
@@ -19,8 +22,10 @@ impl Desktop {
                 "Wants to create a file"
             } else {
                 "Wants to change a file"
-            }
+            };
+            title.to_owned()
         };
+        let of_server = Self::mcp_title(p).is_some();
         let mut body = col()
             .gap(px(8.))
             .p(px(14.))
@@ -46,16 +51,21 @@ impl Desktop {
                         .child(label(format!("-{}", number(&p["removed"])), 13., RED)),
                 )
             })
-            .child(scroll(if salty { "salty-approval" } else { "approval" }).flex_initial().max_h(px(170.)).child(
-                if edit {
-                    let diffs = &self.streams[usize::from(salty)].diffs;
-                    let diff = || code::Diff::new(text(&p["diff"]), text(&p["path"]));
-                    diffs.get(text(&p["id"]), kept::fingerprint(&p["diff"]), diff).block(None)
-                } else {
-                    code::command(text(&p["command"]))
-                },
-            ));
-        if a.sending {
+            .when(of_server, |d| d.child(self.mcp_card(p, cx)))
+            .when(!of_server, |d| {
+                d.child(scroll(if salty { "salty-approval" } else { "approval" }).flex_initial().max_h(px(170.)).child(
+                    if edit {
+                        let diffs = &self.streams[usize::from(salty)].diffs;
+                        let diff = || code::Diff::new(text(&p["diff"]), text(&p["path"]));
+                        diffs.get(text(&p["id"]), kept::fingerprint(&p["diff"]), diff).block(None)
+                    } else {
+                        code::command(text(&p["command"]))
+                    },
+                ))
+            });
+        if of_server {
+            // the card of a server has its own buttons
+        } else if a.sending {
             body = body.child(label("Sending decision", 14., SOFT));
         } else {
             let actions = row()

@@ -98,7 +98,9 @@ impl App {
         }
         // Allow the process groups their two-second grace period and the replies their final save.
         let _ = tokio::time::timeout(std::time::Duration::from_secs(6), async {
-            tokio::join!(self.jobs.close(), async { while replies.join_next().await.is_some() {} })
+            tokio::join!(self.jobs.close(), self.addons.running.stop(None), async {
+                while replies.join_next().await.is_some() {}
+            })
         })
         .await;
     }

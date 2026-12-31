@@ -26,6 +26,7 @@ mod kept;
 #[cfg(target_os = "linux")]
 mod linux_frame;
 mod markdown;
+mod mcp_view;
 mod model_editor;
 mod model_list;
 mod overlays;
@@ -111,6 +112,7 @@ pub(crate) struct Desktop {
     preview_timer: Option<(std::time::Instant, Task<()>)>,
     bench_clock: Option<Task<()>>,
     codebench_clock: Option<Task<()>>,
+    mcp_clock: Option<Task<()>>,
     recheck: Option<Task<()>>,
     settings_clock: Option<Task<()>>,
     notifications: overlays::Notifications,
@@ -141,6 +143,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("branch-name", "topic"),
     (basalt_desktop::codebench::COUNT, "12"),
     (basalt_desktop::addons::SOURCE, "Folder or web address"),
+    (basalt_desktop::mcp::PASTE, "Command or JSON"),
     ("agent-rounds", "0 for no limit"),
     ("agent-prompt", "Instructions for the agent"),
     ("share-port", "Port"),
@@ -256,7 +259,13 @@ impl Desktop {
                 let mut input = Input::new(cx);
                 input.set_multiline(matches!(
                     key,
-                    "agent-prompt" | "edit-message" | "edit-salty" | "message" | "salty" | "config"
+                    "agent-prompt"
+                        | "edit-message"
+                        | "edit-salty"
+                        | "message"
+                        | "salty"
+                        | "config"
+                        | basalt_desktop::mcp::PASTE
                 ));
                 if CODES.contains(&key) {
                     input.replace_on_paste();
@@ -284,6 +293,11 @@ impl Desktop {
                 if matches!(key, "rename" | "search" | "log-search" | "model-context") {
                     input.set_font_size(14.);
                     input.set_row_limits(1, 1, 21.);
+                }
+                if key == basalt_desktop::mcp::PASTE {
+                    input.set_mono(true);
+                    input.set_font_size(13.);
+                    input.set_row_limits(1, 8, 21.);
                 }
                 if key == "agent-prompt" {
                     input.newline_on_enter();
@@ -416,6 +430,7 @@ impl Desktop {
                         "path" => ui.s.browse(ui.s.field(key).into()),
                         "branch-name" => ui.s.create_branch(),
                         basalt_desktop::addons::SOURCE => ui.s.add_skill_source(),
+                        basalt_desktop::mcp::PASTE => ui.s.add_mcp(),
                         "agent-rounds" | "agent-prompt" => ui.s.save_agent_edit(),
                         "share-port" => ui.s.save_share_port(),
                         "cache-limit" => ui.s.review_limit(),
@@ -525,6 +540,7 @@ impl Desktop {
             preview_timer: None,
             bench_clock: None,
             codebench_clock: None,
+            mcp_clock: None,
             recheck: None,
             settings_clock: None,
             focus,
@@ -559,6 +575,7 @@ impl Desktop {
         self.sync_writing(w.scale_factor(), cx);
         self.sync_toast(cx);
         self.inputs["commit"].update(cx, |i, cx| i.placeholder(self.s.commit_hint(), cx));
+        self.inputs["reason"].update(cx, |i, cx| i.placeholder(self.s.reason_hint(), cx));
         self.inputs["message"].update(cx, |i, cx| {
             i.placeholder(self.s.message_hint(), cx);
             i.set_menu(self.s.mention_open());
@@ -566,6 +583,7 @@ impl Desktop {
         });
         self.sync_settings_clock(w, cx);
         self.sync_codebench(w, cx);
+        self.sync_mcp(w, cx);
         self.sync_setting_numbers();
         for (&k, e) in &self.inputs {
             let val = self.s.field(k);

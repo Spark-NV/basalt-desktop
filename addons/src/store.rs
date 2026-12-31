@@ -1,11 +1,13 @@
 //! Which add-ons there are and which the user switched on, kept in addons.json in the Agent's data folder. What is found
 //! on the computer is off until the user switches it on.
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
-use basalt_common::util::write_atomic;
+use basalt_common::util::write_private;
 use serde::{Deserialize, Serialize};
 
+use crate::mcp::config::{self, Config, Named};
+use crate::mcp::servers::Servers;
 use crate::skills::{self, remote, Roots, Skill};
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -15,6 +17,26 @@ struct Saved {
     skills: Vec<PathBuf>,
     /// The folders and web addresses the user added, as typed.
     sources: Vec<String>,
+    servers: Vec<Added>,
+}
+
+/// An MCP server the user added.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Added {
+    pub name: String,
+    pub config: Config,
+    pub on: bool,
+    /// The tools that run without asking.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
+}
+
+/// An MCP server another program of the user is set up with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offered {
+    pub server: Named,
+    /// The file it is in.
+    pub from: PathBuf,
 }
 
 /// A place the user added skills from.
@@ -39,6 +61,8 @@ pub struct Store {
     /// Where Basalt looks, without a project and without what the user added.
     base: Roots,
     saved: Mutex<Saved>,
+    /// The servers that run.
+    pub running: Arc<Servers>,
 }
 
 /// The home folder and opencode's config folder of this user.
@@ -63,8 +87,9 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
             Err(e) => return Err(format!("{}: {e}", file.display())),
         };
+        let running = Servers::new(root.join("mcp-tools.json"), home.clone());
         let base = Roots { home, config, own: root.join("skills"), ..Default::default() };
-        Ok(Store { file, cache: root.join("skill-cache"), base, saved: Mutex::new(saved) })
+        Ok(Store { file, cache: root.join("skill-cache"), base, saved: Mutex::new(saved), running })
     }
 
     /// Change what is saved; nothing changes when it cannot be written.
@@ -73,7 +98,7 @@ impl Store {
         let mut new = saved.clone();
         f(&mut new);
         if new != *saved {
-            write_atomic(&self.file, &serde_json::to_vec_pretty(&new).map_err(|e| e.to_string())?)?;
+            write_private(&self.file, &serde_json::to_vec_pretty(&new).map_err(|e| e.to_string())?)?;
             *saved = new;
         }
         Ok(())
@@ -181,6 +206,82 @@ impl Store {
         failed
     }
 
+    pub fn servers(&self) -> Vec<Added> {
+        self.saved.lock().unwrap().servers.clone()
+    }
+
+    /// The servers other programs are set up with, on this computer and in `project`, that are not added yet.
+    pub fn offered(&self, project: Option<&Path>) -> Vec<Offered> {
+        let added = self.servers();
+        let mut out: Vec<Offered> = vec![];
+        for from in config::files(&self.base.home, &self.base.config, project) {
+            let Ok(text) = std::fs::read_to_string(&from) else { continue };
+            for server in config::json(&text).map(|v| config::servers(&v).0).unwrap_or_default() {
+                let known = added.iter().any(|a| a.name == server.name && a.config == server.config)
+                    || out.iter().any(|o| o.server == server);
+                if !known {
+                    out.push(Offered { server, from: from.clone() });
+                }
+            }
+        }
+        out
+    }
+
+    /// Add servers, switched off. One that is there with the same name and settings stays as it is.
+    pub fn add_servers(&self, servers: Vec<Named>) -> Result<(), String> {
+        let mut new = self.servers();
+        for Named { name, config } in servers {
+            let name = name.trim().to_owned();
+            if name.is_empty() {
+                return Err("A server needs a name".into());
+            }
+            match new.iter().find(|a| a.name == name) {
+                Some(a) if a.config == config => {}
+                Some(_) => return Err(format!("There is another server called {name}. Remove it first.")),
+                None => new.push(Added { name, config, on: false, allow: vec![] }),
+            }
+        }
+        self.change(|s| s.servers = new)
+    }
+
+    /// Change the server called `name`.
+    fn change_server(&self, name: &str, f: impl FnOnce(&mut Added)) -> Result<(), String> {
+        let mut found = false;
+        self.change(|s| {
+            if let Some(a) = s.servers.iter_mut().find(|a| a.name == name) {
+                found = true;
+                f(a);
+            }
+        })?;
+        found.then_some(()).ok_or_else(|| format!("There is no server called {name}"))
+    }
+
+    /// Switch a server on or off. One that is off is ended.
+    pub async fn switch_server(&self, name: &str, on: bool) -> Result<(), String> {
+        self.change_server(name, |a| a.on = on)?;
+        if !on {
+            self.running.stop(Some(name)).await;
+        }
+        Ok(())
+    }
+
+    /// Whether a tool of a server runs without asking.
+    pub fn allow_tool(&self, name: &str, tool: &str, yes: bool) -> Result<(), String> {
+        self.change_server(name, |a| {
+            a.allow.retain(|t| t != tool);
+            if yes {
+                a.allow.push(tool.to_owned());
+            }
+        })
+    }
+
+    pub async fn remove_server(&self, name: &str) -> Result<(), String> {
+        self.change(|s| s.servers.retain(|a| a.name != name))?;
+        self.running.keep_only(self.servers().iter().map(|a| &a.config));
+        self.running.stop(Some(name)).await;
+        Ok(())
+    }
+
     /// The file or folder a full path names inside the folder of one of `skills`; None for any other path. A link that
     /// leads out of the skill does not count.
     pub fn inside(skills: &[Skill], path: &str) -> Option<PathBuf> {
@@ -247,6 +348,43 @@ mod tests {
         assert_eq!(s.skills(None)[0].skill.id, "deploy");
         s.remove_source("~/shared").unwrap();
         assert!(s.skills(None).is_empty() && tmp.path().join("home/shared/deploy/SKILL.md").exists());
+    }
+    #[tokio::test]
+    async fn servers_are_added_off_and_found_where_other_programs_keep_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, project) = (tmp.path().join("home"), tmp.path().join("p"));
+        for dir in [&tmp.path().join("data"), &home.join(".config/opencode"), &project] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let theirs = r#"{"mcp": {"rea": {"type": "local", "command": ["rea"], "environment": {"KEY": "x"}},}} // mine"#;
+        std::fs::write(home.join(".config/opencode/opencode.json"), theirs).unwrap();
+        std::fs::write(home.join(".claude.json"), "broken").unwrap();
+        std::fs::write(project.join(".mcp.json"), r#"{"mcpServers": {"site": {"command": "site"}}}"#).unwrap();
+        let s = store(tmp.path());
+        let names = |s: &Store, p| s.offered(p).into_iter().map(|o| o.server.name).collect::<Vec<_>>();
+        assert_eq!(
+            (names(&s, None), names(&s, Some(&project))),
+            (vec!["rea".into()], vec!["rea".into(), "site".into()])
+        );
+        s.add_servers(vec![s.offered(None).remove(0).server]).unwrap();
+        assert!(names(&s, None).is_empty() && !s.servers()[0].on);
+        s.add_servers(config::pasted(r#"{"rea": {"command": "rea", "env": {"KEY": "x"}}}"#).unwrap()).unwrap();
+        let e = s.add_servers(config::pasted(r#"{"b": {"command": "b"}, "rea": {"command": "other"}}"#).unwrap());
+        assert!(e.unwrap_err().contains("another server called rea") && s.servers().len() == 1, "all or none");
+        s.switch_server("rea", true).await.unwrap();
+        s.allow_tool("rea", "look", true).unwrap();
+        assert!(s.switch_server("none", true).await.is_err());
+        let s = store(tmp.path());
+        assert_eq!((s.servers()[0].on, &s.servers()[0].allow), (true, &vec!["look".to_owned()]));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(tmp.path().join("data/addons.json")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "settings of servers hold keys");
+        }
+        s.allow_tool("rea", "look", false).unwrap();
+        s.remove_server("rea").await.unwrap();
+        assert!(s.servers().is_empty());
     }
     #[cfg(unix)]
     #[test]

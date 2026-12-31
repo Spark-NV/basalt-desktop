@@ -19,6 +19,9 @@ mod interrupted;
 mod jobs;
 #[cfg(test)]
 mod loop_tests;
+mod mcp;
+#[cfg(all(test, unix))]
+mod mcp_tests;
 mod model;
 mod outputs;
 mod partial;

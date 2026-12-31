@@ -88,7 +88,7 @@ fn shell(command: &str) -> Command {
 /// An app opened from Finder or the Dock gets only the system folders in `PATH`, so tools the user installed (Homebrew's,
 /// for one) are missing. The user's login shell knows them.
 #[cfg(target_os = "macos")]
-mod login_path {
+pub mod login_path {
     use std::{process::Stdio, time::Duration};
 
     /// Precedes the value, since startup files may print lines of their own.
@@ -96,9 +96,15 @@ mod login_path {
     /// A startup file that waits for something must not hold up the command.
     const LIMIT: Duration = Duration::from_secs(5);
 
+    static PATH: tokio::sync::OnceCell<Option<String>> = tokio::sync::OnceCell::const_new();
+
+    /// What `get` answered; None before.
+    pub fn known() -> Option<&'static str> {
+        PATH.get()?.as_deref()
+    }
+
     /// The login shell's `PATH`, read once. None leaves the one the Agent was started with.
     pub async fn get() -> Option<&'static str> {
-        static PATH: tokio::sync::OnceCell<Option<String>> = tokio::sync::OnceCell::const_new();
         PATH.get_or_init(|| async {
             let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
             read(&shell, LIMIT)

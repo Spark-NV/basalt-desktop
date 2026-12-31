@@ -143,7 +143,7 @@ const FIELDS: &[(&str, &str)] = &[
     ("branch-name", "topic"),
     (basalt_desktop::codebench::COUNT, "12"),
     (basalt_desktop::addons::SOURCE, "Folder or web address"),
-    (basalt_desktop::mcp::PASTE, "Command or JSON"),
+    (basalt_desktop::mcp::PASTE, "Address, command or JSON"),
     ("agent-rounds", "0 for no limit"),
     ("agent-prompt", "Instructions for the agent"),
     ("share-port", "Port"),

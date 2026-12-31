@@ -26,8 +26,11 @@ fn runs(server: &V) -> Div {
 }
 
 impl Desktop {
-    /// Look at the servers again while the page shows one that starts.
+    /// Open the page of a sign-in, and look at the servers again while the page shows one that starts or waits.
     pub(super) fn sync_mcp(&mut self, w: &mut Window, cx: &mut Cx) {
+        if let Some(url) = self.s.mcp.visit.take() {
+            cx.open_url(&url);
+        }
         if self.s.page != Page::Addons || !self.s.mcp.starting() {
             self.mcp_clock = None;
         } else if self.host.is_some() && self.mcp_clock.is_none() {
@@ -44,8 +47,9 @@ impl Desktop {
 
     pub(super) fn mcp_servers(&self, cx: &Cx) -> Div {
         let m = &self.s.mcp;
-        let hint = "MCP servers are programs that give your models more tools. A server runs on this computer with \
-                    your rights, so switch on only what you trust. Its tools ask you before they run.";
+        let hint = "MCP servers give your models more tools. One that is a program runs on this computer with your \
+                    rights, and one on the web gets what your models send it, so switch on only what you trust. \
+                    The tools ask you before they run.";
         let mut out = col().gap(px(12.)).child(section_title("MCP servers")).child(wrapped(hint, DIM));
         if !m.problem.is_empty() {
             out = out.child(wrapped(m.problem.clone(), RED).measure("mcp-problem", cx));
@@ -61,10 +65,12 @@ impl Desktop {
             div().child(small(cx, "mcp-add".into(), "Add", State::add_mcp))
         };
         let foot = card_foot().min_h(px(62.)).child(field.child(self.inputs[PASTE].clone())).child(add);
-        out = out
-            .child(card_rows(rows).rounded_b(px(0.)).measure("mcp-servers", cx))
-            .child(foot.mt(px(-12.)))
-            .child(wrapped("Paste the command that starts it, or the JSON its page shows for other apps.", DIM));
+        out = out.child(card_rows(rows).rounded_b(px(0.)).measure("mcp-servers", cx)).child(foot.mt(px(-12.))).child(
+            wrapped(
+                "Paste its web address, the command that starts it, or the JSON its page shows for other apps.",
+                DIM,
+            ),
+        );
         let cost = m.tokens();
         if cost > 0 {
             let cost = format!("The servers that are on take about {cost} tokens of every chat.");
@@ -97,6 +103,12 @@ impl Desktop {
             _ if !on => wrapped("Off", DIM),
             "failed" => wrapped(text(&server["error"]).to_owned(), RED),
             "starting" => wrapped("Starting…", AMBER),
+            "sign_in" => wrapped(text(&server["error"]).to_owned(), AMBER),
+            "signing" => wrapped(
+                "Finish in your browser. If it ends at a page that does not load, paste that page's address below.",
+                AMBER,
+            ),
+            "off" if tools.is_empty() => wrapped("Starts with your next message", SOFT),
             _ if tools.is_empty() => wrapped("It has no tools", SOFT),
             _ => wrapped(format!("{count}, about {} tokens of every chat", tokens(server)), SOFT),
         };
@@ -115,6 +127,20 @@ impl Desktop {
             .gap(px(8.))
             .when(on && !busy && server["state"] == "failed", |d| {
                 d.child(small(cx, id("start"), "Try again", of(State::start_mcp)))
+            })
+            .when(on && !busy && server["state"] == "sign_in", |d| {
+                d.child(small(cx, id("sign-in"), "Sign in", of(State::sign_in_mcp)))
+            })
+            .when(!busy && server["state"] == "signing", |d| {
+                d.child(small(cx, id("sign-in"), "Open again", of(State::sign_in_mcp))).child(small(
+                    cx,
+                    id("leave"),
+                    "Cancel",
+                    of(State::leave_mcp),
+                ))
+            })
+            .when(!busy && server["signed_in"] == true && server["state"] != "signing", |d| {
+                d.child(small(cx, id("sign-out"), "Sign out", of(State::sign_out_mcp)))
             })
             .when(!tools.is_empty(), |d| {
                 d.child(small(cx, id("tools"), if open { "Hide tools" } else { "Tools" }, of(State::show_mcp)))
@@ -143,12 +169,13 @@ impl Desktop {
             .child(small(cx, id, title, move |s| s.allow_mcp(&server, &name, !allowed)))
     }
 
-    /// What the card of a call or a question of a server says; None for a card of another kind.
+    /// What the card of a call, a web page or a question of a server says; None for a card of another kind.
     pub(super) fn mcp_title(p: &V) -> Option<String> {
         let server = text(&p["server"]);
         Some(match text(&p["kind"]) {
             "mcp" => format!("Wants to use {} from {server}", text(&p["tool"])),
             "question" => format!("{server} asks you"),
+            "web" => format!("Wants to read a page of {}", text(&p["site"])),
             "visit" => format!("{server} wants you to open a page"),
             _ => return None,
         })
@@ -175,6 +202,13 @@ impl Desktop {
                     .when(p["always"] == true, |d| d.child(button(cx, "Allow always", to(State::allow_always))))
                     .when(!a.denying, |d| d.child(button(cx, "Deny", to(|s, id| s.begin_denial(false, id)))));
                 (col().child(mono(lines, SOFT)), buttons)
+            }
+            "web" => {
+                let buttons = buttons
+                    .child(button(cx, "Allow once", to(State::allow_once)))
+                    .child(button(cx, "Always allow this site", to(State::allow_always)))
+                    .when(!a.denying, |d| d.child(button(cx, "Deny", to(|s, id| s.begin_denial(false, id)))));
+                (col().child(mono(text(&p["url"]).to_owned(), SOFT)), buttons)
             }
             "visit" => {
                 let url = text(&p["url"]).to_owned();

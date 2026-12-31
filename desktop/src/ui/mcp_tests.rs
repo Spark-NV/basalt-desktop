@@ -65,6 +65,34 @@ fn servers_are_added_switched_and_their_tools_allowed(cx: &mut TestAppContext) {
     assert_eq!(sent(&view, cx), json!(["POST", "/a/v1/mcp", {"text":"npx new"}]));
 }
 
+#[gpui::test]
+fn the_user_signs_in_to_a_server_on_the_web(cx: &mut TestAppContext) {
+    let server = |name: &str, state: &str, signed: bool| {
+        json!({"name":name,"on":true,"runs":"https://a.test","given":[],"state":state,"remote":true,
+            "signed_in":signed,"error":"The server asks you to sign in","tools":[],"size":0})
+    };
+    let (view, cx) = page(
+        cx,
+        json!([server("new", "sign_in", false), server("half", "signing", false), server("in", "running", true)]),
+    );
+    press(cx, "mcp-leave-half");
+    assert_eq!(sent(&view, cx)[1], "/a/v1/mcp/sign-in/leave");
+    press(cx, "mcp-sign-out-in");
+    assert_eq!(sent(&view, cx), json!(["POST", "/a/v1/mcp/sign-out", {"name":"in"}]));
+    assert!(cx.debug_bounds("mcp-sign-out-new").is_none());
+    press(cx, "mcp-sign-in-new");
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            let ask = ui.s.outbox.pop().unwrap();
+            assert_eq!(ask["args"], json!(["POST", "/a/v1/mcp/sign-in", {"name":"new"}]));
+            let answer = json!({"servers":[server("new", "signing", false)],"offered":[],"visit":"https://a.test/in"});
+            ui.s.receive(json!({"id":ask["id"],"reply":{"ok":true,"value":answer}}));
+            ui.sync(w, cx)
+        })
+    });
+    assert_eq!(cx.opened_url().as_deref(), Some("https://a.test/in"));
+}
+
 fn chat(cx: &mut TestAppContext, pending: V) -> (Entity<Desktop>, &mut VisualTestContext) {
     let (view, cx) = window_tests::window(cx, Page::Chat);
     cx.simulate_resize(size(px(1000.), px(800.)));

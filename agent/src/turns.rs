@@ -296,6 +296,15 @@ impl Turns {
         i
     }
 
+    /// A call that is over leaves no card behind: what turn `i` still waits for was not allowed.
+    pub fn deny_waiting(self: &Arc<Self>, i: usize) {
+        self.edit(i, |x| {
+            if x["pending"].is_object() && x["decided"].is_null() {
+                x["decided"] = json!("denied");
+            }
+        });
+    }
+
     /// Change turn `i`.
     pub fn edit(self: &Arc<Self>, i: usize, f: impl FnOnce(&mut Value)) {
         {

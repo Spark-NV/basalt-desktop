@@ -18,6 +18,15 @@ struct Saved {
     /// The folders and web addresses the user added, as typed.
     sources: Vec<String>,
     servers: Vec<Added>,
+    web: Web,
+}
+
+/// Whether models may read web pages, and the sites they read without asking.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Web {
+    pub on: bool,
+    pub sites: Vec<String>,
 }
 
 /// An MCP server the user added.
@@ -206,6 +215,22 @@ impl Store {
         failed
     }
 
+    pub fn web(&self) -> Web {
+        self.saved.lock().unwrap().web.clone()
+    }
+    pub fn switch_web(&self, on: bool) -> Result<(), String> {
+        self.change(|s| s.web.on = on)
+    }
+    /// Whether a site is read without asking.
+    pub fn allow_site(&self, site: &str, on: bool) -> Result<(), String> {
+        self.change(|s| {
+            s.web.sites.retain(|x| x != site);
+            if on {
+                s.web.sites.push(site.to_owned());
+            }
+        })
+    }
+
     pub fn servers(&self) -> Vec<Added> {
         self.saved.lock().unwrap().servers.clone()
     }
@@ -260,6 +285,7 @@ impl Store {
     pub async fn switch_server(&self, name: &str, on: bool) -> Result<(), String> {
         self.change_server(name, |a| a.on = on)?;
         if !on {
+            self.running.leave(name);
             self.running.stop(Some(name)).await;
         }
         Ok(())
@@ -278,8 +304,7 @@ impl Store {
     pub async fn remove_server(&self, name: &str) -> Result<(), String> {
         self.change(|s| s.servers.retain(|a| a.name != name))?;
         self.running.keep_only(self.servers().iter().map(|a| &a.config));
-        self.running.stop(Some(name)).await;
-        Ok(())
+        self.running.sign_out(name).await
     }
 
     /// The file or folder a full path names inside the folder of one of `skills`; None for any other path. A link that

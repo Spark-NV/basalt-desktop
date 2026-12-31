@@ -11,6 +11,8 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use super::client::Fault;
+
 /// How long a server may take to leave after its input closed, and again after the polite signal.
 const GRACE: Duration = Duration::from_secs(2);
 const FRAME_MAX: usize = 16 << 20;
@@ -22,8 +24,12 @@ const SAID_MAX: usize = 1000;
 #[derive(Debug, PartialEq)]
 pub enum Event {
     Message(Value),
+    /// A request came to nothing.
+    Failed(i64, Fault),
     /// The connection is over, and why.
     Closed(String),
+    /// The server no longer takes this connection.
+    Refused(Fault),
 }
 
 /// Changes a command before it starts, or says why it cannot.

@@ -28,7 +28,8 @@ const READS_FULL_PATHS: &str = "The files of a skill are read, listed and search
 pub fn equip(app: &App, agent: Option<Agent>, project: Option<&Path>, pictures: bool) -> Option<Agent> {
     let active = app.addons.active(project);
     let servers = crate::mcp::Offered::to(app, project, pictures);
-    if active.is_empty() && servers.is_empty() {
+    let web = crate::webpage::is_on(app);
+    if active.is_empty() && servers.is_empty() && !web {
         return agent;
     }
     let mut agent = agent.unwrap_or(Agent {
@@ -67,6 +68,9 @@ pub fn equip(app: &App, agent: Option<Agent>, project: Option<&Path>, pictures: 
             let list = "List the files and subfolders of a skill.";
             agent.tools.push(tool("list", list, json!({"path": path}), &["path"]));
         }
+    }
+    if web {
+        crate::webpage::give(&mut agent);
     }
     servers.give(&mut agent);
     Some(agent)
@@ -174,7 +178,7 @@ pub fn routes() -> Router<Arc<App>> {
 }
 
 /// What the Add-ons page shows: every skill of this computer and of the open projects, and the added places.
-fn view(app: &App) -> Value {
+pub fn view(app: &App) -> Value {
     let mut list: Vec<Value> = Vec::new();
     let mut add = |project: Option<&crate::work::Folder>| {
         for f in app.addons.skills(project.map(|p| p.path.as_path())) {
@@ -191,7 +195,7 @@ fn view(app: &App) -> Value {
     add(None);
     app.work.folders().iter().for_each(|p| add(Some(p)));
     list.sort_by_key(|s| s["id"].as_str().unwrap_or("").to_lowercase());
-    json!({"skills": list, "sources": app.addons.sources(), "own": app.addons.own()})
+    json!({"skills": list, "sources": app.addons.sources(), "own": app.addons.own(), "web": app.addons.web()})
 }
 
 async fn all(State(app): S) -> R {

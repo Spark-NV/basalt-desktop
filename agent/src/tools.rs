@@ -33,6 +33,9 @@ pub async fn exec(
     if let Some(answer) = crate::mcp::exec(ctx, agent, name, &args, turns, t, max).await {
         return answer;
     }
+    if let Some(answer) = crate::webpage::exec(ctx, agent, name, &args, turns, t, max).await {
+        return answer;
+    }
     let folder = match &agent.kind {
         Kind::Salty => return salty(ctx, agent, name, &args, turns, t).await,
         Kind::Work(f) | Kind::Sub(f) => f,

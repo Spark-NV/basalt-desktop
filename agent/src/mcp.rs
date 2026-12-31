@@ -8,6 +8,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use basalt_addons::mcp::client::Asker;
 use basalt_addons::mcp::config::pasted;
+use basalt_addons::mcp::oauth::came_back;
 use basalt_addons::mcp::servers::{Listing, Servers, Status, Want};
 use basalt_addons::mcp::tools::{self, Part, Tool};
 use basalt_addons::store::Added;
@@ -163,12 +164,7 @@ pub async fn exec(
     tokio::select! {
         r = call => r,
         () = ctx.cancel.cancelled() => {
-            // no card waits for a call that is over
-            turns.edit(t, |x| {
-                if x["pending"].is_object() && x["decided"].is_null() {
-                    x["decided"] = json!("denied");
-                }
-            });
+            turns.deny_waiting(t);
             Some(Ok("The user stopped this call.".into()))
         }
     }
@@ -444,6 +440,9 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/a/v1/mcp/take", post(take))
         .route("/a/v1/mcp/switch", post(switch))
         .route("/a/v1/mcp/start", post(again))
+        .route("/a/v1/mcp/sign-in", post(sign_in))
+        .route("/a/v1/mcp/sign-in/leave", post(leave))
+        .route("/a/v1/mcp/sign-out", post(sign_out))
         .route("/a/v1/mcp/allow", post(allow))
         .route("/a/v1/mcp/remove", post(remove))
 }
@@ -457,6 +456,8 @@ fn view(app: &App) -> Value {
         let size: usize = tools.iter().map(|t| t.told(&s.name).to_string().len()).sum();
         let said = listing.as_ref().and_then(|l| l.instructions.as_ref()).map_or(0, String::len);
         let (state, error) = match running.status(&s.name) {
+            _ if running.is_signing(&s.name) => ("signing", None),
+            Status::SignIn(e) => ("sign_in", Some(e)),
             Status::Failed(e) => ("failed", Some(e)),
             Status::Starting => ("starting", None),
             Status::Running => ("running", None),
@@ -467,7 +468,7 @@ fn view(app: &App) -> Value {
                 "allowed": s.allow.contains(&t.name)})
         };
         json!({"name": s.name, "on": s.on, "runs": s.config.runs(), "given": s.config.given(), "state": state,
-            "error": error, "tools": tools.iter().map(told).collect::<Vec<_>>(), "size": size + said})
+            "remote": s.config.is_remote(), "signed_in": running.is_signed_in(&s.name), "error": error, "tools": tools.iter().map(told).collect::<Vec<_>>(), "size": size + said})
     };
     let mut offered = app.addons.offered(None);
     for f in app.work.folders() {
@@ -489,7 +490,14 @@ struct Pasted {
     text: String,
 }
 
+/// Add what was pasted; or finish a sign-in, when it is the address the browser ended at.
 async fn add(State(app): S, Json(b): Json<Pasted>) -> R {
+    if let Some((url, state)) = came_back(&b.text) {
+        if !app.addons.running.came_back(url, &state) {
+            return Err("This address belongs to a sign-in that is over. Press Sign in again.".to_owned().into());
+        }
+        return Ok(Json(view(&app)));
+    }
     app.addons.add_servers(pasted(&b.text)?)?;
     Ok(Json(view(&app)))
 }
@@ -535,6 +543,27 @@ struct Of {
 }
 
 async fn again(State(app): S, Json(b): Json<Of>) -> R {
+    show(&app, &b.name).await;
+    Ok(Json(view(&app)))
+}
+
+/// Begin to sign in. The answer has the address to open in the browser as `visit`.
+async fn sign_in(State(app): S, Json(b): Json<Of>) -> R {
+    let server = app.addons.servers().into_iter().find(|s| s.name == b.name && s.on);
+    let server = server.ok_or_else(|| format!("{} is not on", b.name))?;
+    let url = app.addons.running.sign_in(want(&app, &server, None)).await?;
+    let mut v = view(&app);
+    v["visit"] = json!(url);
+    Ok(Json(v))
+}
+
+async fn leave(State(app): S, Json(b): Json<Of>) -> R {
+    app.addons.running.leave(&b.name);
+    Ok(Json(view(&app)))
+}
+
+async fn sign_out(State(app): S, Json(b): Json<Of>) -> R {
+    app.addons.running.sign_out(&b.name).await?;
     show(&app, &b.name).await;
     Ok(Json(view(&app)))
 }

@@ -11,6 +11,9 @@ use serde_json::{Map, Value};
 
 type Words = BTreeMap<String, String>;
 
+/// Where different programs write the address of a server on the web.
+const ADDRESS: [&str; 3] = ["url", "serverUrl", "httpUrl"];
+
 /// A server as opencode's config writes it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Config {
@@ -33,6 +36,72 @@ pub enum Reach {
         #[serde(default, skip_serializing_if = "Words::is_empty")]
         environment: Words,
     },
+    /// A server on the web.
+    Remote {
+        url: String,
+        #[serde(default, skip_serializing_if = "Words::is_empty")]
+        headers: Words,
+        #[serde(default, skip_serializing_if = "SignIn::is_default")]
+        oauth: SignIn,
+    },
+}
+
+/// Whether and how to sign in to a server: opencode's `oauth`, which is an object or `false`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum SignIn {
+    Never(bool),
+    With(OAuth),
+}
+
+impl Default for SignIn {
+    fn default() -> Self {
+        SignIn::With(OAuth::default())
+    }
+}
+
+impl SignIn {
+    fn is_default(&self) -> bool {
+        *self == SignIn::default()
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct OAuth {
+    #[serde(alias = "clientId", skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(alias = "clientSecret", skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(alias = "callbackPort", skip_serializing_if = "Option::is_none")]
+    pub callback_port: Option<u16>,
+    #[serde(alias = "redirectUri", skip_serializing_if = "Option::is_none")]
+    pub redirect_uri: Option<String>,
+    #[serde(alias = "authServerMetadataUrl", skip_serializing_if = "Option::is_none")]
+    pub auth_server_metadata_url: Option<String>,
+}
+
+impl OAuth {
+    /// The app the user registered with the server, if it is not left to Basalt.
+    pub fn app(&self) -> Option<Value> {
+        let id = self.client_id.as_deref()?;
+        Some(serde_json::json!({"client_id": id, "client_secret": self.client_secret}))
+    }
+
+    /// An empty value counts as none, as a variable that is not set leaves one.
+    fn filled(&self, fill: &dyn Fn(&String) -> String) -> OAuth {
+        let word = |v: &Option<String>| v.as_ref().map(fill).filter(|v| !v.is_empty());
+        OAuth {
+            client_id: word(&self.client_id),
+            client_secret: word(&self.client_secret),
+            scope: word(&self.scope),
+            callback_port: self.callback_port,
+            redirect_uri: word(&self.redirect_uri),
+            auth_server_metadata_url: word(&self.auth_server_metadata_url),
+        }
+    }
 }
 
 /// Milliseconds; None leaves the default.
@@ -84,9 +153,27 @@ impl Config {
         Config { reach, timeout: Timeout::default(), protocol: Protocol::Auto }
     }
 
-    /// What switching it on starts, in one line.
+    fn remote(url: &str) -> Self {
+        let reach = Reach::Remote { url: url.to_owned(), headers: Words::new(), oauth: SignIn::default() };
+        Config { reach, timeout: Timeout::default(), protocol: Protocol::Auto }
+    }
+
+    pub fn is_remote(&self) -> bool {
+        matches!(self.reach, Reach::Remote { .. })
+    }
+
+    /// Whether it needs the internet: a program may, and a server on the web does unless it is on this computer.
+    pub fn is_elsewhere(&self) -> bool {
+        let Reach::Remote { url, .. } = &self.reach else { return false };
+        !reqwest::Url::parse(url).is_ok_and(|u| super::web::is_here(&u))
+    }
+
+    /// What switching it on starts, or where it is, in one line.
     pub fn runs(&self) -> String {
-        let Reach::Local { command, .. } = &self.reach;
+        let command = match &self.reach {
+            Reach::Local { command, .. } => command,
+            Reach::Remote { url, .. } => return url.clone(),
+        };
         let quoted = |w: &String| {
             let plain = !w.is_empty() && !w.contains(|c: char| c.is_whitespace() || "\"'\\".contains(c));
             if plain {
@@ -100,18 +187,28 @@ impl Config {
 
     /// The names of the settings it is started with. Their values may be secret.
     pub fn given(&self) -> Vec<&str> {
-        let Reach::Local { environment, .. } = &self.reach;
-        environment.keys().map(String::as_str).collect()
+        let (Reach::Local { environment: given, .. } | Reach::Remote { headers: given, .. }) = &self.reach;
+        given.keys().map(String::as_str).collect()
     }
 
     /// With `{env:NAME}`, `{file:path}` and `${NAME}` filled in, as it is started. What is not there is left empty.
     pub fn filled(&self, home: &Path) -> Config {
         let fill = |s: &String| fill(s, home, &|k| std::env::var(k).ok());
         let mut c = self.clone();
-        let Reach::Local { command, cwd, environment } = &mut c.reach;
-        command.iter_mut().for_each(|w| *w = fill(w));
-        environment.values_mut().for_each(|w| *w = fill(w));
-        *cwd = cwd.as_ref().map(fill);
+        match &mut c.reach {
+            Reach::Local { command, cwd, environment } => {
+                command.iter_mut().for_each(|w| *w = fill(w));
+                environment.values_mut().for_each(|w| *w = fill(w));
+                *cwd = cwd.as_ref().map(fill);
+            }
+            Reach::Remote { url, headers, oauth } => {
+                *url = fill(url);
+                headers.values_mut().for_each(|w| *w = fill(w));
+                if let SignIn::With(o) = oauth {
+                    *o = o.filled(&fill);
+                }
+            }
+        }
         c
     }
 }
@@ -169,12 +266,13 @@ pub fn json(text: &str) -> Result<Value, String> {
 pub fn pasted(text: &str) -> Result<Vec<Named>, String> {
     let text = text.trim();
     if text.starts_with("http://") || text.starts_with("https://") {
-        return Err("Online servers do not work yet. Paste the command of a server that runs on this computer.".into());
+        let url = reqwest::Url::parse(text).map_err(|e| format!("This is not a web address: {e}"))?;
+        return Ok(vec![Named { name: name_at(&url), config: Config::remote(text) }]);
     }
     if !text.starts_with(['{', '"']) {
         let command = words(text)?;
         if command.is_empty() {
-            return Err("Paste a server's command or its JSON settings.".into());
+            return Err("Paste a server's address, its command or its JSON settings.".into());
         }
         return Ok(vec![Named { name: name_of(&command), config: Config::local(command) }]);
     }
@@ -197,12 +295,16 @@ pub fn servers(v: &Value) -> (Vec<Named>, Vec<String>) {
         let named = [mcp, &v["mcpServers"], &v["servers"]].into_iter().find_map(Value::as_object);
         (named, Timeout::default())
     };
-    let one = v.as_object().filter(|m| map.is_none() && (m.contains_key("command") || m.contains_key("url")));
+    let looks = |m: &Map<String, Value>| m.contains_key("command") || ADDRESS.iter().any(|k| m.contains_key(*k));
+    let one = v.as_object().filter(|m| map.is_none() && looks(m));
     if let Some(one) = one {
         return match config(one, common) {
             Ok(config) => {
-                let Reach::Local { command, .. } = &config.reach;
-                let name = v["name"].as_str().map_or_else(|| name_of(command), str::to_owned);
+                let usual = || match &config.reach {
+                    Reach::Local { command, .. } => name_of(command),
+                    Reach::Remote { url, .. } => reqwest::Url::parse(url).map_or("server".into(), |u| name_at(&u)),
+                };
+                let name = v["name"].as_str().map_or_else(usual, str::to_owned);
                 (vec![Named { name, config }], vec![])
             }
             Err(e) => (vec![], vec![e]),
@@ -210,8 +312,7 @@ pub fn servers(v: &Value) -> (Vec<Named>, Vec<String>) {
     }
     let (mut out, mut failed) = (vec![], vec![]);
     // a bare list of servers counts only when every entry looks like one
-    let looks = |v: &Value| v.get("command").is_some() || v.get("url").is_some();
-    let bare = v.as_object().filter(|m| m.values().all(looks));
+    let bare = v.as_object().filter(|m| m.values().all(|x| x.as_object().is_some_and(looks)));
     for (name, x) in map.or(bare).into_iter().flatten() {
         let Some(x) = x.as_object() else {
             failed.push(format!("{name}: these are not a server's settings"));
@@ -220,7 +321,7 @@ pub fn servers(v: &Value) -> (Vec<Named>, Vec<String>) {
         match config(x, common) {
             Ok(config) => out.push(Named { name: name.clone(), config }),
             // an entry that only switches off a server set up elsewhere
-            Err(_) if !x.contains_key("command") && !x.contains_key("url") => {}
+            Err(_) if !looks(x) => {}
             Err(e) => failed.push(format!("{name}: {e}")),
         }
     }
@@ -242,12 +343,32 @@ fn config(x: &Map<String, Value>, common: Timeout) -> Result<Config, String> {
         Value::Number(_) | Value::Bool(_) => Some(v.to_string()),
         _ => None,
     };
+    let texts = |v: Option<&Value>| -> Result<Words, String> {
+        let all = v.and_then(Value::as_object).into_iter().flatten();
+        all.map(|(k, v)| Ok((k.clone(), word(v).ok_or_else(|| format!("its setting {k} is not a text"))?))).collect()
+    };
+    let own = x.get("timeout").map(timeout).unwrap_or_default();
+    let timeout = Timeout {
+        startup: own.startup.or(common.startup),
+        catalog: own.catalog.or(common.catalog),
+        execution: own.execution.or(common.execution),
+    };
+    let protocol = x.get("protocol").map(|p| serde_json::from_value(p.clone())).transpose();
+    let protocol = protocol.map_err(|_| "its protocol is auto, legacy or 2026-07-28")?.unwrap_or_default();
     if get(&["command"]).is_none() {
-        return Err(if x.contains_key("url") {
-            "Online servers do not work yet".into()
-        } else {
-            "it has no command".into()
-        });
+        let url = get(&ADDRESS).and_then(word).ok_or("it has no command and no address")?;
+        // one with a variable is only known when it starts
+        let whole = |u: &str| reqwest::Url::parse(u).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+        if !whole(&url) && !url.contains("{") {
+            return Err(format!("{url} is not a web address"));
+        }
+        let oauth = match get(&["oauth"]) {
+            None | Some(Value::Bool(true)) => SignIn::default(),
+            Some(Value::Bool(false)) => SignIn::Never(false),
+            Some(o) => SignIn::With(serde_json::from_value(o.clone()).map_err(|e| format!("its oauth: {e}"))?),
+        };
+        let headers = texts(get(&["headers"]))?;
+        return Ok(Config { reach: Reach::Remote { url, headers, oauth }, timeout, protocol });
     }
     let list = |v: Option<&Value>| -> Result<Vec<String>, String> {
         match v {
@@ -263,18 +384,7 @@ fn config(x: &Map<String, Value>, common: Timeout) -> Result<Config, String> {
     if command.first().is_none_or(|c| c.trim().is_empty()) {
         return Err("its command is empty".into());
     }
-    let mut environment = Words::new();
-    for (k, v) in get(&["environment", "env"]).and_then(Value::as_object).into_iter().flatten() {
-        environment.insert(k.clone(), word(v).ok_or_else(|| format!("its setting {k} is not a text"))?);
-    }
-    let own = x.get("timeout").map(timeout).unwrap_or_default();
-    let timeout = Timeout {
-        startup: own.startup.or(common.startup),
-        catalog: own.catalog.or(common.catalog),
-        execution: own.execution.or(common.execution),
-    };
-    let protocol = x.get("protocol").map(|p| serde_json::from_value(p.clone())).transpose();
-    let protocol = protocol.map_err(|_| "its protocol is auto, legacy or 2026-07-28")?.unwrap_or_default();
+    let environment = texts(get(&["environment", "env"]))?;
     let cwd = get(&["cwd"]).and_then(word);
     Ok(Config { reach: Reach::Local { command, cwd, environment }, timeout, protocol })
 }
@@ -301,6 +411,18 @@ fn words(line: &str) -> Result<Vec<String>, String> {
     }
     out.extend(word);
     Ok(out)
+}
+
+/// A name for a server on the web: `https://mcp.example.com/sse` is `example`.
+fn name_at(url: &reqwest::Url) -> String {
+    let Some(host) = url.domain() else { return "server".into() };
+    let parts: Vec<&str> = host.split('.').collect();
+    // the name before the country or kind it ends with, which may have two parts
+    let end = match parts.as_slice() {
+        [.., a, b] if b.len() == 2 && a.len() <= 3 && parts.len() > 2 => 3,
+        _ => 2,
+    };
+    parts[parts.len().saturating_sub(end)].into()
 }
 
 /// A name for a server that came without one: `npx -y @scope/server-files@1.2 /data` is `files`.

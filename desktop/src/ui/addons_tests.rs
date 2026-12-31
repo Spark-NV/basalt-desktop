@@ -7,7 +7,8 @@ fn page(cx: &mut TestAppContext, skills: serde_json::Value) -> (Entity<Desktop>,
     cx.update(|w, app| {
         view.update(app, |ui, cx| {
             ui.s.addons.view = json!({"own":"/data/skills","skills":skills,
-                "sources":[{"source":"https://skills.example/","web":true,"skills":2}]});
+                "sources":[{"source":"https://skills.example/","web":true,"skills":2}],
+                "web":{"on":true,"sites":["a.test"]}});
             ui.sync(w, cx)
         })
     });
@@ -54,4 +55,20 @@ fn skills_switch_and_places_come_and_go(cx: &mut TestAppContext) {
 fn without_skills_the_page_says_where_they_go(cx: &mut TestAppContext) {
     let (_, cx) = page(cx, json!([]));
     assert!(cx.debug_bounds("no-skills").is_some());
+}
+
+#[gpui::test]
+fn web_pages_switch_and_a_site_is_asked_for_again(cx: &mut TestAppContext) {
+    let (view, cx) = page(cx, json!([]));
+    press(cx, "web-switch");
+    assert_eq!(sent(&view, cx), json!(["POST", "/a/v1/addons/web", {"on":false}]));
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.addons.busy = None;
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    press(cx, "web-forget-a.test");
+    assert_eq!(sent(&view, cx)[2], json!({"site":"a.test","on":false}));
 }

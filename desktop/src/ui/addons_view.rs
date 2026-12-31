@@ -23,7 +23,7 @@ impl Desktop {
         let a = &s.addons;
         let pad = if workspace_width(s, window) < 680. { 16. } else { 32. };
         let title = label("Add-ons", 30., FG).font_family("BasaltSemibold").line_height(px(37.));
-        let about = "Skills and MCP servers teach your models new things. What is on works in every chat.";
+        let about = "Skills, MCP servers and web pages let your models do more. What is on works in every chat.";
         let mut contents = col()
             .w_full()
             .max_w(px(936.))
@@ -39,6 +39,9 @@ impl Desktop {
             contents = contents.child(label("Looking for skills…", 14., SOFT));
         }
         contents = contents.child(self.mcp_servers(cx));
+        if !a.view.is_null() {
+            contents = contents.child(self.web_pages(cx));
+        }
         col()
             .relative()
             .overflow_hidden()
@@ -94,6 +97,26 @@ impl Desktop {
         let face = row().flex_1().min_w_0().gap(px(16.)).child(words).child(toggle_switch(on, saving));
         let id = format!("skill-{}", text(&k["id"]));
         line_card().child(press(cx, id, face, move |s| s.switch_skill(&path, !on)).flex_1().min_w_0())
+    }
+
+    fn web_pages(&self, cx: &Cx) -> Div {
+        let a = &self.s.addons;
+        let (web, busy) = (&a.view["web"], a.busy.is_some());
+        let on = web["on"] == true;
+        let hint = "A model can open the addresses you give it and follow their links. It does not search the web. It \
+                    asks you before it reads a new site.";
+        let words = line_text("Let models read web pages", "Not while the internet is blocked");
+        let face = row().flex_1().min_w_0().gap(px(16.)).child(words.flex_1()).child(toggle_switch(on, busy));
+        let switch = press(cx, "web-switch".into(), face, move |s| s.switch_web(!on));
+        let mut rows = vec![line_card().child(switch.flex_1().min_w_0())];
+        rows.extend(list(&web["sites"]).iter().filter(|_| on).map(|site| {
+            let site = text(site).to_owned();
+            let words = line_text(site.clone(), "Read without asking");
+            let id = format!("web-forget-{site}");
+            let ask = press(cx, id, compact_button("Ask again", false), move |s| s.forget_site(&site)).flex_none();
+            line_card().child(words).when(!busy, |d| d.child(ask))
+        }));
+        col().gap(px(12.)).child(section_title("Web pages")).child(wrapped(hint, DIM)).child(card_rows(rows))
     }
 
     fn skill_places(&self, cx: &Cx) -> Div {

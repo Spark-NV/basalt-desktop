@@ -46,6 +46,7 @@ pub(super) fn description(call: &V, result: &V, live: bool, salty: bool, folder:
         "skill" => ("Used the skill", "Loading the skill", "Used the skill", "id", "puzzle"),
         "list_mcp_resources" => ("Listed", "Listing", "List", "server", "folder"),
         "read_mcp_resource" => ("Read", "Reading", "Read", "uri", "file"),
+        "webfetch" => ("Read", "Reading", "Read", "url", "file"),
         "task" => ("Asked a subagent", "Asking a subagent", "Asked a subagent", "task", "search"),
         _ => (name, name, name, "", "gauge"),
     };

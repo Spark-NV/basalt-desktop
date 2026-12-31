@@ -4,16 +4,18 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 use serde_json::{json, Map, Value};
 use tokio::sync::{mpsc, oneshot, Notify};
 use tokio_util::sync::CancellationToken;
 
-use super::config::{Config, Protocol, Reach, Timeout};
+use super::config::{Config, Protocol, Reach, SignIn, Timeout};
+use super::oauth::{Login, Logins};
 use super::stdio::{Event, Launch, Prepare, Program};
 use super::tools::Tool;
+use super::web::{self, Web};
 
 const STARTUP: Duration = Duration::from_secs(30);
 const CATALOG: Duration = Duration::from_secs(30);
@@ -26,6 +28,10 @@ const LEGACY: [&str; 5] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05
 /// How often a call may come back asking for more before it is given up.
 const ROUNDS: usize = 10;
 const PAGES: usize = 100;
+/// How long to wait before a question is asked again.
+const WAITS: [Duration; 2] = [Duration::from_millis(250), Duration::from_secs(1)];
+/// The code for headers that do not say the same as the message.
+const HEADERS: i64 = -32020;
 /// How long to wait before listening for changes again, doubled each time.
 const LISTEN_AGAIN: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(30));
 
@@ -41,13 +47,40 @@ pub enum Fault {
         message: String,
     },
     Other(String),
+    /// The server could not be asked at all.
+    Unreachable(String),
+    Http {
+        status: u16,
+        message: String,
+    },
+    /// Only the user can go on, by signing in.
+    SignIn(String),
+    /// The sign-in does not reach this far.
+    Scope(String),
+    /// The server no longer knows this connection. What was asked was not done.
+    Expired,
+}
+
+impl Fault {
+    /// Whether the same question may be answered in a moment.
+    fn passes(&self) -> bool {
+        match self {
+            Fault::Unreachable(_) => true,
+            Fault::Http { status, .. } => matches!(status, 408 | 429 | 500 | 502..=599),
+            _ => false,
+        }
+    }
 }
 
 impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Fault::Timeout => f.write_str("Request timed out"),
-            Fault::Closed(m) | Fault::Said { message: m, .. } | Fault::Other(m) => f.write_str(m),
+            Fault::Expired => f.write_str("The server ended the session"),
+            Fault::Closed(m) | Fault::Other(m) | Fault::Unreachable(m) | Fault::SignIn(m) | Fault::Scope(m) => {
+                f.write_str(m)
+            }
+            Fault::Said { message: m, .. } | Fault::Http { message: m, .. } => f.write_str(m),
         }
     }
 }
@@ -58,13 +91,40 @@ pub trait Asker: Send + Sync {
     fn ask<'a>(&'a self, server: &'a str, question: &'a Value) -> BoxFuture<'a, Value>;
 }
 
+/// What carries the messages.
+enum Wire {
+    Program(Program),
+    Web(Web),
+}
+
+impl Wire {
+    fn send(&self, message: &Value) -> bool {
+        match self {
+            Wire::Program(p) => p.send(message),
+            Wire::Web(w) => w.send(message),
+        }
+    }
+    fn stop(&self) {
+        match self {
+            Wire::Program(p) => p.stop(),
+            Wire::Web(w) => w.stop(),
+        }
+    }
+    async fn close(&self) {
+        match self {
+            Wire::Program(p) => p.close().await,
+            Wire::Web(w) => w.close().await,
+        }
+    }
+}
+
 struct Shared {
     name: String,
-    program: Program,
+    wire: Wire,
     next: AtomicI64,
     waiting: Mutex<HashMap<i64, oneshot::Sender<Result<Value, Fault>>>>,
     /// Why the connection is over.
-    ended: Mutex<Option<String>>,
+    ended: Mutex<Option<Fault>>,
     over: CancellationToken,
     root: PathBuf,
     /// Those of the calls that run, the latest last.
@@ -84,7 +144,7 @@ pub struct Client {
 impl Drop for Client {
     fn drop(&mut self) {
         self.shared.over.cancel();
-        self.shared.program.stop();
+        self.shared.wire.stop();
     }
 }
 
@@ -98,7 +158,7 @@ impl Drop for Asked<'_> {
     fn drop(&mut self) {
         if self.shared.waiting.lock().unwrap().remove(&self.id).is_some() {
             let params = json!({"requestId": self.id, "reason": "The user stopped it"});
-            self.shared.program.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params}));
+            self.shared.wire.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": params}));
         }
     }
 }
@@ -110,7 +170,7 @@ impl Shared {
         self.waiting.lock().unwrap().insert(id, tx);
         let _asked = Asked { shared: self, id };
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        if self.over.is_cancelled() || !self.program.send(&message) {
+        if self.over.is_cancelled() || !self.wire.send(&message) {
             self.waiting.lock().unwrap().remove(&id);
             return Err(self.closed());
         }
@@ -122,7 +182,7 @@ impl Shared {
     }
 
     fn closed(&self) -> Fault {
-        Fault::Closed(self.ended.lock().unwrap().clone().unwrap_or_else(|| "Connection closed".into()))
+        self.ended.lock().unwrap().clone().unwrap_or_else(|| Fault::Closed("Connection closed".into()))
     }
 
     fn roots(&self) -> Value {
@@ -184,7 +244,7 @@ impl Shared {
                 Ok(v) => reply["result"] = v,
                 Err(e) => reply["error"] = e,
             }
-            shared.program.send(&reply);
+            shared.wire.send(&reply);
         });
     }
 
@@ -192,15 +252,36 @@ impl Shared {
         while let Some(event) = events.recv().await {
             match event {
                 Event::Message(m) => self.got(m),
+                Event::Failed(id, fault) => {
+                    let asked = self.waiting.lock().unwrap().remove(&id);
+                    if let Fault::SignIn(_) = fault {
+                        *self.ended.lock().unwrap() = Some(fault.clone());
+                    }
+                    let signed_out = matches!(fault, Fault::SignIn(_));
+                    asked.map(|tx| tx.send(Err(fault)));
+                    if signed_out {
+                        break;
+                    }
+                }
                 Event::Closed(why) => {
-                    *self.ended.lock().unwrap() = Some(why);
+                    *self.ended.lock().unwrap() = Some(Fault::Closed(why));
+                    break;
+                }
+                Event::Refused(fault) => {
+                    *self.ended.lock().unwrap() = Some(fault);
+                    // the request that found out has its own answer
+                    if let Some(Event::Failed(id, fault)) = events.recv().await {
+                        self.waiting.lock().unwrap().remove(&id).map(|tx| tx.send(Err(fault)));
+                    }
                     break;
                 }
             }
         }
         self.over.cancel();
+        // the others may have been done
+        let why = self.closed().to_string();
         self.waiting.lock().unwrap().drain().for_each(|(_, tx)| {
-            let _ = tx.send(Err(self.closed()));
+            let _ = tx.send(Err(Fault::Closed(why.clone())));
         });
     }
 }
@@ -235,6 +316,7 @@ pub struct Start<'a> {
     pub dir: &'a Path,
     pub home: &'a Path,
     pub prepare: Option<Prepare>,
+    pub logins: &'a Arc<Logins>,
 }
 
 /// How an attempt to connect failed.
@@ -244,6 +326,14 @@ enum Refused {
     Failed(Fault),
 }
 
+/// A sign-in that does not reach as far as the server itself is of no use: only a new one helps.
+fn signing(f: Fault) -> Fault {
+    match f {
+        Fault::Scope(why) => Fault::SignIn(why),
+        f => f,
+    }
+}
+
 fn ms(n: Option<u64>, or: Duration) -> Duration {
     n.map_or(or, Duration::from_millis)
 }
@@ -251,20 +341,43 @@ fn ms(n: Option<u64>, or: Duration) -> Duration {
 impl Client {
     /// Start the server and agree on a revision. A server that ends or refuses when it is asked for the newest one is
     /// started again and asked for an older one.
-    pub async fn connect(start: Start<'_>) -> Result<Client, String> {
-        let protocol = start.config.protocol;
-        match Self::attempt(&start, protocol).await {
-            Ok(c) => Ok(c),
-            Err(Refused::Failed(f)) => Err(f.to_string()),
-            Err(Refused::Again(p)) => Self::attempt(&start, p).await.map_err(|r| match r {
-                Refused::Failed(f) => f.to_string(),
-                Refused::Again(_) => "The server does not finish its start".into(),
-            }),
+    pub async fn connect(start: Start<'_>) -> Result<Client, Fault> {
+        let startup = ms(start.config.timeout.startup, STARTUP);
+        let (begun, mut waits) = (Instant::now(), WAITS.iter());
+        let mut protocol = start.config.protocol;
+        loop {
+            // a program starts anew each time, and a server on the web shares the time among the tries
+            let left = if start.config.is_remote() { startup.saturating_sub(begun.elapsed()) } else { startup };
+            match Self::attempt(&start, protocol, left).await {
+                Ok(c) => return Ok(c),
+                Err(Refused::Again(p)) if p != protocol => protocol = p,
+                Err(Refused::Again(_)) => return Err(Fault::Other("The server does not finish its start".into())),
+                Err(Refused::Failed(f)) => match waits.next().filter(|_| f.passes()) {
+                    Some(wait) if begun.elapsed() + *wait < startup => tokio::time::sleep(*wait).await,
+                    _ => return Err(f),
+                },
+            }
         }
     }
 
-    async fn attempt(start: &Start<'_>, protocol: Protocol) -> Result<Client, Refused> {
-        let Reach::Local { command, cwd, environment } = &start.config.reach;
+    fn reach(start: &Start<'_>) -> Result<(Wire, mpsc::UnboundedReceiver<Event>), String> {
+        let (command, cwd, environment) = match &start.config.reach {
+            Reach::Local { command, cwd, environment } => (command, cwd, environment),
+            Reach::Remote { url, headers, oauth } => {
+                let url = reqwest::Url::parse(url).map_err(|e| format!("{url} is not a web address: {e}"))?;
+                let headers = web::headers(headers)?;
+                let login = match oauth {
+                    // the user gave a key instead
+                    _ if headers.contains_key("authorization") => None,
+                    SignIn::Never(_) => None,
+                    SignIn::With(o) => {
+                        Some(Login::new(start.logins.clone(), start.name, &url, o.clone(), headers.clone()))
+                    }
+                };
+                let (web, events) = Web::new(url, headers, login);
+                return Ok((Wire::Web(web), events));
+            }
+        };
         let dir = match cwd.as_deref().filter(|c| !c.is_empty()) {
             None => start.dir.to_path_buf(),
             Some("~") => start.home.to_path_buf(),
@@ -272,10 +385,14 @@ impl Client {
         };
         let environment = environment.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let launch = Launch { command, dir: &dir, environment, prepare: start.prepare };
-        let (program, events) = Program::start(launch).map_err(|e| Refused::Failed(Fault::Other(e)))?;
+        Program::start(launch).map(|(p, events)| (Wire::Program(p), events))
+    }
+
+    async fn attempt(start: &Start<'_>, protocol: Protocol, startup: Duration) -> Result<Client, Refused> {
+        let (wire, events) = Self::reach(start).map_err(|e| Refused::Failed(Fault::Other(e)))?;
         let shared = Arc::new(Shared {
             name: start.name.to_owned(),
-            program,
+            wire,
             next: AtomicI64::new(1),
             waiting: Mutex::default(),
             ended: Mutex::default(),
@@ -288,11 +405,11 @@ impl Client {
         let timeout = start.config.timeout;
         // dropped on every way out but success, which ends the program
         let client = Client { shared, modern: false, capabilities: Value::Null, instructions: None, timeout };
-        client.agree(protocol).await
+        client.agree(protocol, startup).await
     }
 
-    async fn agree(mut self, protocol: Protocol) -> Result<Client, Refused> {
-        let startup = ms(self.timeout.startup, STARTUP);
+    async fn agree(mut self, protocol: Protocol, startup: Duration) -> Result<Client, Refused> {
+        let begun = Instant::now();
         if protocol != Protocol::Legacy {
             let limit = if protocol == Protocol::Auto { PROBE.min(startup) } else { startup };
             let asked = self.shared.request("server/discover", json!({"_meta": context()}), Some(limit)).await;
@@ -301,6 +418,9 @@ impl Client {
                     self.modern = true;
                     self.told(&v);
                     return Ok(self);
+                }
+                Err(f @ (Fault::SignIn(_) | Fault::Scope(_) | Fault::Unreachable(_))) => {
+                    return Err(Refused::Failed(signing(f)));
                 }
                 Ok(_) | Err(Fault::Said { .. }) if protocol == Protocol::Modern => {
                     let why = format!("The server does not speak MCP {MODERN}");
@@ -313,8 +433,12 @@ impl Client {
             }
         }
         let hello = json!({"protocolVersion": LEGACY[0], "capabilities": abilities(false), "clientInfo": info()});
-        let v = match self.shared.request("initialize", hello, Some(startup)).await {
+        // a program that is asked late still gets its whole time
+        let web = matches!(self.shared.wire, Wire::Web(_));
+        let limit = if web { startup.saturating_sub(begun.elapsed()) } else { startup };
+        let v = match self.shared.request("initialize", hello, Some(limit)).await {
             Ok(v) => v,
+            Err(f) if web => return Err(Refused::Failed(signing(f))),
             // it took the question about the newest revision for its handshake
             Err(Fault::Said { .. }) if protocol == Protocol::Auto => return Err(Refused::Again(Protocol::Legacy)),
             Err(f) => return Err(Refused::Failed(f)),
@@ -325,7 +449,7 @@ impl Client {
             return Err(Refused::Failed(Fault::Other(why)));
         }
         self.told(&v);
-        self.shared.program.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        self.shared.wire.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         Ok(self)
     }
 
@@ -335,6 +459,19 @@ impl Client {
         if self.modern && self.capabilities["tools"]["listChanged"] == true {
             tokio::spawn(follow(self.shared.clone()));
         }
+    }
+
+    /// Ask again what changes nothing, when it failed for a reason that passes.
+    async fn again(&self, method: &str, params: Value, limit: Duration) -> Result<Value, Fault> {
+        for wait in WAITS {
+            match self.request(method, params.clone(), limit).await {
+                Err(f) if f.passes() || (matches!(f, Fault::Closed(_)) && !self.is_over()) => {
+                    tokio::time::sleep(wait).await;
+                }
+                r => return r,
+            }
+        }
+        self.request(method, params, limit).await
     }
 
     pub fn has(&self, what: &str) -> bool {
@@ -351,8 +488,8 @@ impl Client {
     }
 
     /// Why the connection is over.
-    pub fn why_over(&self) -> String {
-        self.shared.closed().to_string()
+    pub fn why_over(&self) -> Fault {
+        self.shared.closed()
     }
 
     /// Told when the server says that its tools changed.
@@ -361,7 +498,7 @@ impl Client {
     }
 
     pub async fn close(&self) {
-        self.shared.program.close().await;
+        self.shared.wire.close().await;
     }
 
     async fn request(&self, method: &str, mut params: Value, limit: Duration) -> Result<Value, Fault> {
@@ -378,7 +515,7 @@ impl Client {
         let (mut all, mut cursor) = (vec![], None);
         for _ in 0..PAGES {
             let params = cursor.map_or_else(|| json!({}), |c: Value| json!({"cursor": c}));
-            let mut v = self.request(what, params, ms(self.timeout.catalog, CATALOG)).await?;
+            let mut v = self.again(what, params, ms(self.timeout.catalog, CATALOG)).await?;
             match v[key].take() {
                 Value::Array(a) => all.extend(a),
                 _ => return Err(Fault::Other(format!("The server sent an invalid answer to {what}"))),
@@ -396,7 +533,14 @@ impl Client {
         if !self.has("tools") {
             return Ok(vec![]);
         }
-        Ok(self.list("tools/list", "tools").await?.iter().filter_map(Tool::read).collect())
+        let mut tools: Vec<Tool> = self.list("tools/list", "tools").await?.iter().filter_map(Tool::read).collect();
+        if let (Wire::Web(web), true) = (&self.shared.wire, self.modern) {
+            let mut marks = HashMap::new();
+            // what a tool marks wrongly cannot be sent as the server wants it
+            tools.retain(|t| web::mirrored(&t.input).map(|m| marks.insert(t.name.clone(), m)).is_ok());
+            web.mirror(marks);
+        }
+        Ok(tools)
     }
 
     /// What there is to read: `{resources, templates}`. Not every server that has resources has templates.
@@ -414,7 +558,15 @@ impl Client {
     }
 
     pub async fn call(&self, tool: &str, args: &Value, asker: Arc<dyn Asker>) -> Result<Value, Fault> {
-        self.asking("tools/call", json!({"name": tool, "arguments": args}), asker).await
+        let params = json!({"name": tool, "arguments": args});
+        match self.asking("tools/call", params.clone(), asker.clone()).await {
+            // the tool changed what it wants as headers
+            Err(Fault::Said { code: HEADERS, .. }) if matches!(self.shared.wire, Wire::Web(_)) => {
+                self.tools().await?;
+                self.asking("tools/call", params, asker).await
+            }
+            r => r,
+        }
     }
 
     /// A request during which the server may ask the user something.
@@ -472,7 +624,7 @@ async fn follow(shared: Arc<Shared>) {
             r = shared.request("subscriptions/listen", params, None) => r,
             () = over.cancelled() => return,
         };
-        if matches!(ended, Err(Fault::Said { .. })) {
+        if matches!(ended, Err(Fault::Said { .. } | Fault::Http { .. } | Fault::Scope(_))) {
             return;
         }
         tokio::select! {

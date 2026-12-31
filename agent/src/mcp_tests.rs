@@ -36,7 +36,7 @@ fn says(r: &Rig, calls: &[(&str, &str, &str)]) {
     r.script.lock().unwrap().0 = vec![text_reply("done"), call_reply(calls)];
 }
 /// Run the reply, deciding each card the user gets; answers the cards.
-async fn answered(r: &Rig, agent: &Agent, decide: impl Fn(&Value) -> Decision) -> Vec<Value> {
+pub async fn answered(r: &Rig, agent: &Agent, decide: impl Fn(&Value) -> Decision) -> Vec<Value> {
     let (ctx, turns, agent) = (r.ctx.clone(), r.turns.clone(), agent.clone());
     let reply = tokio::spawn(async move { run(&ctx, &turns, Some(&agent), true).await });
     let mut cards: Vec<Value> = vec![];
@@ -54,10 +54,10 @@ async fn answered(r: &Rig, agent: &Agent, decide: impl Fn(&Value) -> Decision) -
     assert_eq!(reply.await.unwrap(), Outcome::Done);
     cards
 }
-fn yes() -> Decision {
+pub fn yes() -> Decision {
     Decision { yes: true, ..Decision::no() }
 }
-fn result(r: &Rig, n: usize) -> Value {
+pub fn result(r: &Rig, n: usize) -> Value {
     r.turns.read(|ts| ts.iter().filter(|t| t["role"] == "tool").nth(n).unwrap().clone())
 }
 
@@ -272,4 +272,70 @@ async fn the_page_adds_switches_and_removes_servers() {
     let v = call("/remove", json!({"name": "test_server"})).await;
     assert_eq!((v["servers"].as_array().unwrap().len(), &v["servers"][0]["name"]), (1, &json!("site")));
     assert!(call("", json!({"text": "{}"})).await["error"].is_string());
+}
+
+/// A server on the web that wants a token, and gives one to whoever asks.
+async fn on_the_web() -> String {
+    use axum::http::HeaderMap;
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+    use axum::Json;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let about = json!({"issuer": url, "authorization_endpoint": format!("{url}/in"),
+        "token_endpoint": format!("{url}/token"), "registration_endpoint": format!("{url}/register")});
+    let mcp = |h: HeaderMap, Json(b): Json<Value>| async move {
+        if h.get("authorization").is_none_or(|a| a != "Bearer t") {
+            return axum::http::StatusCode::UNAUTHORIZED.into_response();
+        }
+        let v = match b["method"].as_str().unwrap() {
+            "server/discover" => json!({"supportedVersions": ["2026-07-28"], "capabilities": {"tools": {}}}),
+            _ => json!({"tools": [{"name": "find", "inputSchema": {"type": "object"}}]}),
+        };
+        Json(json!({"jsonrpc": "2.0", "id": b["id"], "result": v})).into_response()
+    };
+    let app = axum::Router::new()
+        .route("/mcp", post(mcp))
+        .route("/.well-known/oauth-authorization-server", get(move || async { Json(about) }))
+        .route("/register", post(|| async { Json(json!({"client_id": "c"})) }))
+        .route("/token", post(|| async { Json(json!({"access_token": "t"})) }));
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    format!("{url}/mcp")
+}
+
+#[tokio::test]
+async fn the_page_signs_in_to_a_server_and_out_again() {
+    let r = rig(vec![]).await;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/a/v1/mcp", l.local_addr().unwrap());
+    let app = r.app.clone();
+    tokio::spawn(async move { axum::serve(l, crate::api::router(app)).await.unwrap() });
+    let client = basalt_common::fetch::client();
+    let call = async |path: &str, body: Value| -> Value {
+        let request = client.post(format!("{base}{path}")).json(&body).bearer_auth("tok");
+        request.send().await.unwrap().json().await.unwrap()
+    };
+    let of = json!({"name": "server"});
+    let v = call("", json!({"text": on_the_web().await})).await;
+    let one = &v["servers"][0];
+    assert_eq!((&one["name"], &one["remote"], &one["on"]), (&of["name"], &json!(true), &json!(false)));
+    assert!(call("/sign-in", of.clone()).await["error"].as_str().unwrap().contains("is not on"));
+    let v = call("/switch", json!({"name": "server", "on": true})).await;
+    assert_eq!((&v["servers"][0]["state"], &v["servers"][0]["signed_in"]), (&json!("sign_in"), &json!(false)));
+    let v = call("/sign-in", of.clone()).await;
+    assert_eq!(v["servers"][0]["state"], "signing");
+    let visit = reqwest::Url::parse(v["visit"].as_str().unwrap()).unwrap();
+    let get = |k: &str| visit.query_pairs().find(|(q, _)| q == k).unwrap().1.into_owned();
+    let back = format!("{}?code=x&state=", get("redirect_uri"));
+    let e = call("", json!({"text": format!("{back}other")})).await;
+    assert!(e["error"].as_str().unwrap().contains("a sign-in that is over"));
+    let v = call("", json!({"text": format!("{back}{}", get("state"))})).await;
+    assert_eq!(v["servers"].as_array().unwrap().len(), 1, "the address is no new server");
+    let running = r.app.addons.running.clone();
+    until(&r, |_| running.status("server") == basalt_addons::mcp::servers::Status::Running).await;
+    let v = call("/start", of.clone()).await;
+    assert_eq!((&v["servers"][0]["signed_in"], &v["servers"][0]["tools"][0]["name"]), (&json!(true), &json!("find")));
+    assert!(!v.to_string().contains("Bearer"));
+    let v = call("/sign-out", of).await;
+    assert_eq!((&v["servers"][0]["state"], &v["servers"][0]["signed_in"]), (&json!("sign_in"), &json!(false)));
 }

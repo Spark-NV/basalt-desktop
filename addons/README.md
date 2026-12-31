@@ -1,8 +1,8 @@
 # Add-ons
 
-Skills and MCP servers for the models of Basalt Desktop. The engine is this crate; the Agent offers it to a model
-(`agent/src/addons.rs`, `agent/src/mcp.rs`), and the app shows it on the Add-ons page (`desktop/src/addons.rs`,
-`desktop/src/mcp.rs`, `desktop/src/ui/addons_view.rs`, `desktop/src/ui/mcp_view.rs`).
+Skills, MCP servers and web pages for the models of Basalt Desktop. The engine is this crate; the Agent offers it to a
+model (`agent/src/addons.rs`, `agent/src/mcp.rs`, `agent/src/webpage.rs`), and the app shows it on the Add-ons page
+(`desktop/src/addons.rs`, `desktop/src/mcp.rs`, `desktop/src/ui/addons_view.rs`, `desktop/src/ui/mcp_view.rs`).
 
 [opencode](https://github.com/anomalyco/opencode) is the reference: what is found, how it is offered to the model and
 what a call answers follow its source, written here in Rust. Each file names the part it follows, and its tests carry
@@ -31,10 +31,13 @@ What Basalt does its own way:
 
 ## MCP servers
 
-A local server is a program that speaks MCP over its standard input and output. The client is in `src/mcp`:
+A server is a program that speaks MCP over its standard input and output, or it is on the web and speaks Streamable
+HTTP. The client is in `src/mcp`:
 
-- `config.rs` reads what is pasted: a command, opencode's `mcp`, or the `mcpServers` other apps use
+- `config.rs` reads what is pasted: a web address, a command, opencode's `mcp`, or the `mcpServers` other apps use
 - `stdio.rs` starts the program and ends it with everything it started
+- `web.rs` sends the messages to a server on the web: sessions, streams, and headers for marked arguments
+- `oauth.rs` signs in to one: it finds where, registers Basalt, waits for the browser, and renews the token
 - `client.rs` speaks the protocol: revision 2026-07-28, and with older servers 2025-11-25 back to 2024-10-07
 - `servers.rs` keeps the servers running, starts one again when it ended, and remembers its tools in `mcp-tools.json`
 - `tools.rs` is what a model gets: names, descriptions, instructions, and the text of an answer
@@ -45,11 +48,22 @@ What Basalt does its own way:
   Claude Code and projects are offered on the page and copied when they are added, so a project cannot change one.
 - A tool asks before it runs, unless it is always allowed or the chat is in Auto. In Plan only a tool that is always
   allowed and says it changes nothing runs by itself.
-- With the internet blocked a server runs without a network.
+- With the internet blocked a program runs without a network, and of the servers on the web only one on this computer is
+  used.
+- Basalt never opens the browser by itself: a server that wants a sign-in shows it on the page.
+- A server that sends a tool call back for a sign-in, or answers it with an error, is not called a second time.
 - A question of a server shows as cards, one for each field.
 - One picture of an answer goes to the model; the others are saved as files.
 
-Prompts of servers and opencode's Code Mode are left out.
+Prompts of servers, opencode's Code Mode, and servers that only speak the old HTTP with SSE are left out.
+
+## Web pages
+
+`src/web` reads one page for a model and makes Markdown of it, without menus and scripts. It is off until the user
+switches it on, asks before it reads a new site, and is gone while the internet is blocked. A site cannot lead it into
+the user's own network. It does not search the web.
+
+## What is kept
 
 The state is `addons.json` in the Agent's data folder. It holds the settings of servers, which may be keys, and only
-the user can read it.
+the user can read it. The sign-ins are in `mcp-logins.json`, which only the user can read either.

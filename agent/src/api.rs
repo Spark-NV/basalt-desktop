@@ -104,6 +104,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::browse::routes())
         .merge(crate::addons::routes())
         .merge(crate::mcp::routes())
+        .merge(crate::webpage::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(middleware::from_fn(plain_too_large))
         .with_state(app)

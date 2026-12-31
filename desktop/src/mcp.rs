@@ -16,11 +16,14 @@ pub struct Mcp {
     pub busy: bool,
     /// The server whose tools show.
     pub open: String,
+    /// The page of a sign-in that is to open in the browser.
+    pub visit: Option<String>,
 }
 
 impl Mcp {
+    /// A server starts, or waits for the browser.
     pub fn starting(&self) -> bool {
-        list(&self.view["servers"]).iter().any(|s| s["state"] == "starting")
+        list(&self.view["servers"]).iter().any(|s| s["state"] == "starting" || s["state"] == "signing")
     }
 
     /// About how many tokens every message carries for the servers that are on.
@@ -32,6 +35,7 @@ impl Mcp {
         self.problem = answer.as_ref().err().cloned().unwrap_or_default();
         let fine = answer.is_ok();
         if let Ok(v) = answer {
+            self.visit = v["visit"].as_str().filter(|u| u.starts_with("http")).map(str::to_owned);
             self.view = v;
         }
         fine
@@ -93,6 +97,15 @@ impl State {
     }
     pub fn start_mcp(&mut self, name: &str) {
         self.change_mcp("/start", json!({"name": name}), |_| {});
+    }
+    pub fn sign_in_mcp(&mut self, name: &str) {
+        self.change_mcp("/sign-in", json!({"name": name}), |_| {});
+    }
+    pub fn leave_mcp(&mut self, name: &str) {
+        self.change_mcp("/sign-in/leave", json!({"name": name}), |_| {});
+    }
+    pub fn sign_out_mcp(&mut self, name: &str) {
+        self.change_mcp("/sign-out", json!({"name": name}), |_| {});
     }
     pub fn remove_mcp(&mut self, name: &str) {
         self.change_mcp("/remove", json!({"name": name}), |_| {});

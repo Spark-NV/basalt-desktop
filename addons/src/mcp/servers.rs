@@ -2,6 +2,7 @@
 //! What a server offered last is kept, so that a chat is told of its tools while it starts. Follows opencode's
 //! `core/src/mcp/connection.ts`, `lifecycle.ts` and `resilience.ts`.
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,9 +12,12 @@ use basalt_common::util::write_atomic;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
 
 use super::client::{Asker, Client, Fault, Start};
-use super::config::Config;
+use super::config::{Config, Reach, SignIn};
+use super::oauth::{Login, Logins};
 use super::stdio::Prepare;
 use super::tools::Tool;
 
@@ -52,6 +56,8 @@ pub enum Status {
     Starting,
     Running,
     Failed(String),
+    /// Only the user can go on, by signing in.
+    SignIn(String),
 }
 
 enum State {
@@ -59,6 +65,16 @@ enum State {
     Starting,
     Running(Arc<Client>, Arc<Listing>),
     Failed(String),
+    SignIn(String),
+}
+
+impl State {
+    fn failed(f: &Fault) -> Self {
+        match f {
+            Fault::SignIn(why) => State::SignIn(why.clone()),
+            f => State::Failed(f.to_string()),
+        }
+    }
 }
 
 /// After failures: how many, and when to try again.
@@ -93,6 +109,15 @@ pub struct Servers {
     home: PathBuf,
     kept: Mutex<BTreeMap<String, Listing>>,
     lines: Mutex<HashMap<Key, Arc<Line>>>,
+    logins: Arc<Logins>,
+    /// The sign-ins that wait for the browser, by the server's name.
+    signing: Mutex<HashMap<String, Signing>>,
+}
+
+struct Signing {
+    state: String,
+    paste: Option<oneshot::Sender<reqwest::Url>>,
+    stop: CancellationToken,
 }
 
 /// Names a config in the file of what servers offered.
@@ -117,10 +142,13 @@ impl Drop for Call<'_> {
 }
 
 impl Servers {
-    /// `file` keeps what servers offered. One that cannot be read is written anew: every server is asked again anyway.
+    /// `file` keeps what servers offered, and a file beside it their sign-ins. One that cannot be read is written anew:
+    /// every server is asked again anyway.
     pub fn new(file: PathBuf, home: PathBuf) -> Arc<Self> {
         let kept = std::fs::read(&file).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
-        Arc::new(Servers { file, home, kept: Mutex::new(kept), lines: Mutex::default() })
+        let logins = Logins::load(file.with_file_name("mcp-logins.json"));
+        let (lines, signing) = Default::default();
+        Arc::new(Servers { file, home, kept: Mutex::new(kept), lines, logins, signing })
     }
 
     /// The folder of a chat without a project.
@@ -137,7 +165,8 @@ impl Servers {
         let lines: Vec<_> =
             self.lines.lock().unwrap().iter().filter(|(k, _)| k.0 == name).map(|(_, l)| l.clone()).collect();
         let states = lines.iter().map(|l| match &*l.state.lock().unwrap() {
-            State::Off => (3, Status::Off),
+            State::Off => (4, Status::Off),
+            State::SignIn(e) => (3, Status::SignIn(e.clone())),
             State::Starting => (1, Status::Starting),
             State::Running(..) => (0, Status::Running),
             State::Failed(e) => (2, Status::Failed(e.clone())),
@@ -184,7 +213,10 @@ impl Servers {
     /// caller no longer waits.
     pub async fn start(self: &Arc<Self>, want: Want, now: bool) -> Result<(), String> {
         let this = self.clone();
-        tokio::spawn(async move { this.open(want, now).await.map(|_| ()) }).await.map_err(|e| e.to_string())?
+        tokio::spawn(async move { this.open(want, now).await.map(|_| ()) })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|f| f.to_string())
     }
 
     fn line(&self, want: Want) -> Arc<Line> {
@@ -209,25 +241,32 @@ impl Servers {
         line
     }
 
-    async fn open(self: &Arc<Self>, want: Want, now: bool) -> Result<(Arc<Line>, Arc<Client>), String> {
+    async fn open(self: &Arc<Self>, want: Want, now: bool) -> Result<(Arc<Line>, Arc<Client>), Fault> {
         let line = self.line(want);
         let mut retry = line.retry.lock().await;
         match &*line.state.lock().unwrap() {
             State::Running(c, _) if !c.is_over() => return Ok((line.clone(), c.clone())),
-            State::Failed(e) if !now && retry.at.is_some_and(|at| at > Instant::now()) => return Err(e.clone()),
+            State::SignIn(e) if !now => return Err(Fault::SignIn(e.clone())),
+            State::Failed(e) if !now && retry.at.is_some_and(|at| at > Instant::now()) => {
+                return Err(Fault::Other(e.clone()));
+            }
             _ => {}
         }
         *line.state.lock().unwrap() = State::Starting;
         let want = &line.want;
         let config = want.config.filled(&self.home);
         let (name, dir, home) = (want.name.as_str(), want.dir.as_path(), self.home.as_path());
-        let started = Client::connect(Start { name, config: &config, dir, home, prepare: want.prepare });
+        let (prepare, logins) = (want.prepare, &self.logins);
+        let started = Client::connect(Start { name, config: &config, dir, home, prepare, logins });
         let opened = async {
+            if want.offline && config.is_elsewhere() {
+                return Err(Fault::Other("It is on the internet, which is blocked for your models".into()));
+            }
             let client = started.await?;
             // one whose tools cannot be read is of no use
-            let tools = client.tools().await.map_err(|f| f.to_string())?;
+            let tools = client.tools().await?;
             let (instructions, resources) = (client.instructions.clone(), client.has("resources"));
-            Ok::<_, String>((Arc::new(client), Arc::new(Listing { tools, instructions, resources })))
+            Ok((Arc::new(client), Arc::new(Listing { tools, instructions, resources })))
         };
         match opened.await {
             Ok((client, listing)) => {
@@ -240,29 +279,50 @@ impl Servers {
             }
             Err(e) => {
                 retry.failed();
-                *line.state.lock().unwrap() = State::Failed(e.clone());
+                *line.state.lock().unwrap() = State::failed(&e);
                 Err(e)
             }
         }
     }
 
-    async fn on<T>(
+    async fn on<T, F: Future<Output = Result<T, Fault>> + Send>(
         self: &Arc<Self>,
         want: Want,
         what: &str,
-        run: impl AsyncFnOnce(&Client) -> Result<T, Fault>,
+        run: impl Fn(Arc<Client>) -> F + Send,
     ) -> Result<T, String> {
         let name = want.name.clone();
-        let this = self.clone();
-        let opened = tokio::spawn(async move { this.open(want, false).await }).await.map_err(|e| e.to_string())?;
-        let (line, client) = opened.map_err(|e| format!("MCP server \"{name}\" is not connected: {e}"))?;
-        let _call = Call::on(&line);
-        run(&client).await.map_err(|f| match f {
+        let open = async |now: bool| {
+            let (this, want) = (self.clone(), want.clone());
+            let opened = tokio::spawn(async move { this.open(want, now).await }).await.map_err(|e| e.to_string())?;
+            opened.map_err(|f| match f {
+                Fault::SignIn(_) => format!(
+                    "MCP server \"{name}\" needs the user to sign in. Ask them to press Sign in on Basalt's Add-ons page."
+                ),
+                f => format!("MCP server \"{name}\" is not connected: {f}"),
+            })
+        };
+        let (mut line, client) = open(false).await?;
+        let mut done = {
+            let _call = Call::on(&line);
+            run(client).await
+        };
+        // the server forgot the connection, and did nothing with what it was sent
+        if let Err(Fault::Expired) = done {
+            let (new, client) = open(true).await?;
+            line = new;
+            let _call = Call::on(&line);
+            done = run(client).await;
+        }
+        done.map_err(|f| match f {
             // it is not sent again: what it does may be done
             Fault::Closed(why) => format!(
                 "MCP server \"{name}\" lost its connection before {what} finished. It may already have run, and it was \
                  not sent again. {why}"
             ),
+            Fault::SignIn(_) => {
+                format!("MCP server \"{name}\" needs the user to sign in again on Basalt's Add-ons page.")
+            }
             f => f.to_string(),
         })
     }
@@ -274,15 +334,96 @@ impl Servers {
         args: &Value,
         asker: Arc<dyn Asker>,
     ) -> Result<Value, String> {
-        self.on(want, tool, async |c| c.call(tool, args, asker).await).await
+        let run = |c: Arc<Client>| {
+            let asker = asker.clone();
+            async move { c.call(tool, args, asker).await }
+        };
+        self.on(want, tool, run).await
     }
 
     pub async fn resources(self: &Arc<Self>, want: Want) -> Result<(Vec<Value>, Vec<Value>), String> {
-        self.on(want, "the list", async |c| c.resources().await).await
+        self.on(want, "the list", |c| async move { c.resources().await }).await
     }
 
     pub async fn read(self: &Arc<Self>, want: Want, uri: &str, asker: Arc<dyn Asker>) -> Result<Value, String> {
-        self.on(want, "reading", async |c| c.read(uri, asker).await).await
+        let run = |c: Arc<Client>| {
+            let asker = asker.clone();
+            async move { c.read(uri, asker).await }
+        };
+        self.on(want, "reading", run).await
+    }
+
+    /// Whether the user signed in to the server.
+    pub fn is_signed_in(&self, name: &str) -> bool {
+        self.logins.is_in(name)
+    }
+
+    /// Whether a sign-in to the server waits for the browser.
+    pub fn is_signing(&self, name: &str) -> bool {
+        self.signing.lock().unwrap().contains_key(name)
+    }
+
+    /// Begin to sign in to a server, and start it when the browser came back. Answers the address to open.
+    pub async fn sign_in(self: &Arc<Self>, want: Want) -> Result<String, String> {
+        if want.offline && want.config.is_elsewhere() {
+            return Err("The internet is blocked. Allow it to sign in.".into());
+        }
+        let Reach::Remote { url, headers, oauth } = want.config.filled(&self.home).reach else {
+            return Err("This server has no sign-in".into());
+        };
+        let url = reqwest::Url::parse(&url).map_err(|e| format!("{url} is not a web address: {e}"))?;
+        let SignIn::With(settings) = oauth else { return Err("Its settings switch the sign-in off".into()) };
+        // an earlier one that was not finished gives its port back
+        self.leave(&want.name);
+        let login = Login::new(self.logins.clone(), &want.name, &url, settings, super::web::headers(&headers)?);
+        let begun = login.begin().await?;
+        let (stop, name) = (CancellationToken::new(), want.name.clone());
+        let signing = Signing { state: begun.state.clone(), paste: Some(begun.paste), stop: stop.clone() };
+        if let Some(other) = self.signing.lock().unwrap().insert(name.clone(), signing) {
+            other.stop.cancel();
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            let done = tokio::select! {
+                d = begun.waits.end() => d,
+                () = stop.cancelled() => return,
+            };
+            {
+                let mut all = this.signing.lock().unwrap();
+                all.retain(|n, s| *n != name || s.state != begun.state);
+            }
+            match done {
+                Ok(()) => {
+                    // every folder's connection takes the new sign-in
+                    this.stop(Some(&name)).await;
+                    let _ = this.start(want, true).await;
+                }
+                Err(e) => *this.line(want).state.lock().unwrap() = State::SignIn(e),
+            }
+        });
+        Ok(begun.url)
+    }
+
+    /// Give up a sign-in that waits.
+    pub fn leave(&self, name: &str) {
+        if let Some(s) = self.signing.lock().unwrap().remove(name) {
+            s.stop.cancel();
+        }
+    }
+
+    /// Finish a sign-in with the address the browser ended at. False when it belongs to none.
+    pub fn came_back(&self, url: reqwest::Url, state: &str) -> bool {
+        let mut all = self.signing.lock().unwrap();
+        let paste = all.values_mut().find(|s| s.state == state).and_then(|s| s.paste.take());
+        paste.is_some_and(|p| p.send(url).is_ok())
+    }
+
+    /// Forget the sign-in to a server, and end its connections.
+    pub async fn sign_out(&self, name: &str) -> Result<(), String> {
+        self.leave(name);
+        self.logins.forget(name)?;
+        self.stop(Some(name)).await;
+        Ok(())
     }
 
     /// End the servers called `name`, or all of them, and wait until they are gone.
@@ -321,7 +462,7 @@ async fn watch(servers: std::sync::Weak<Servers>, line: std::sync::Weak<Line>, c
             let mut state = line.state.lock().unwrap();
             if mine(&state) {
                 retry.failed();
-                *state = State::Failed(client.why_over());
+                *state = State::failed(&client.why_over());
             }
             return;
         }

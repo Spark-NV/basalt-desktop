@@ -1,4 +1,4 @@
-//! Add-ons for the models: skills, and the servers of the Model Context Protocol. Everything here knows files, processes
+//! Add-ons for the models: skills, the servers of the Model Context Protocol, and web pages. Everything here knows files, processes
 //! and the network, and nothing of chats: the Agent (agent/src/addons.rs) offers it to a model and runs what it calls.
 //!
 //! opencode (https://github.com/anomalyco/opencode) is the reference for what is found, offered and answered. The parts
@@ -6,3 +6,4 @@
 pub mod mcp;
 pub mod skills;
 pub mod store;
+pub mod web;

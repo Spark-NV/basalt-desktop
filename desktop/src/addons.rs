@@ -9,7 +9,7 @@ const ROUTE: &str = "/a/v1/addons";
 
 #[derive(Default)]
 pub struct Addons {
-    /// `{skills, sources, own}` as the Agent answered last; null before.
+    /// `{skills, sources, own, web}` as the Agent answered last; null before.
     pub view: V,
     pub problem: String,
     /// What runs now, in words.
@@ -103,6 +103,14 @@ impl State {
     }
     pub fn remove_skill_source(&mut self, source: &str) {
         self.change_addons("Removing", "sources/remove", json!({"source": source}), |_| {});
+    }
+    /// Let models read web pages, or not.
+    pub fn switch_web(&mut self, on: bool) {
+        self.change_addons("Saving", "web", json!({"on": on}), |_| {});
+    }
+    /// Ask again before a site is read.
+    pub fn forget_site(&mut self, site: &str) {
+        self.change_addons("Saving", "web", json!({"site": site, "on": false}), |_| {});
     }
     pub fn refresh_skills(&mut self) {
         self.change_addons("Checking", "refresh", json!({}), |_| {});

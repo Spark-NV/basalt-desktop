@@ -10,7 +10,7 @@ use crate::app::{App, Sess};
 use crate::chats::ChatStore;
 use crate::work::{Folder, Places, Work};
 
-fn path(folder: &Value) -> Option<&Path> {
+pub fn path(folder: &Value) -> Option<&Path> {
     folder["path"].as_str().map(Path::new)
 }
 

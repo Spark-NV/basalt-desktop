@@ -27,10 +27,13 @@ pub async fn exec(
         return Ok("Error: the arguments are not valid JSON.".into());
     };
     let args = if args.is_object() { args } else { json!({}) };
+    if let Some(answer) = crate::addons::exec(&ctx.app, agent, name, &args, turns, t, max) {
+        return answer;
+    }
     let folder = match &agent.kind {
         Kind::Salty => return salty(ctx, agent, name, &args, turns, t).await,
         Kind::Work(f) | Kind::Sub(f) => f,
-        Kind::Talk => return Ok("Error: this chat has no tools".into()),
+        Kind::Talk => return talk(ctx, name, &args, turns, t, max),
     };
     if name == agents::VIEW_TOOL && !agent.tools.iter().any(|t| t["function"]["name"] == name) {
         return Ok("Error: this model takes no images, so view_image is not available".into());
@@ -63,6 +66,15 @@ pub async fn exec(
             Ok(String::new())
         }
         _ => workspace(ctx, folder, name, &args, turns, t, max).await,
+    }
+}
+
+/// A plain chat has no tools of its own, but it can read on in what was too long for it.
+fn talk(ctx: &Ctx, name: &str, args: &Value, turns: &Arc<Turns>, t: usize, max: usize) -> Result<String, String> {
+    let path = args["path"].as_str().unwrap_or("");
+    match ctx.app.outputs.find(&turns.chat(), path).filter(|_| name == "read") {
+        Some(file) => output(name, args, path, &file?, turns, t, max),
+        None => Ok(format!("Error: this chat has no tool {name}")),
     }
 }
 
@@ -112,8 +124,8 @@ async fn salty(
 /// any other.
 async fn task(ctx: &Arc<Ctx>, folder: &Folder, args: &Value, turns: &Arc<Turns>, t: usize, max: usize) -> String {
     let sub = Turns::following(vec![json!({"role": "user", "content": args["task"].as_str().unwrap_or("")})], turns, t);
-    let h = agents::subagent(folder, &ctx.settings);
-    run(ctx, &sub, Some(&h), false).await;
+    let h = crate::addons::equip(&ctx.app, Some(agents::subagent(folder, &ctx.settings)), Some(&folder.path));
+    run(ctx, &sub, h.as_ref(), false).await;
     let (answer, steps) = sub.read(|v| {
         let last = v.iter().rev().find(|x| x["role"] == "assistant");
         let part = |key: &str| last.and_then(|x| x[key].as_str()).filter(|s| !s.is_empty());

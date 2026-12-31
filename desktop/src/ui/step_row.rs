@@ -43,6 +43,7 @@ pub(super) fn description(call: &V, result: &V, live: bool, salty: bool, folder:
         "write" | "edit" => ("Wrote", "Writing", "Write", "path", "edit"),
         "run" => ("Ran", "Running", "Run", "command", "run"),
         "ask" => ("Asked", "Asking", "Asks", "question", "ask"),
+        "skill" => ("Used the skill", "Loading the skill", "Used the skill", "id", "puzzle"),
         "task" => ("Asked a subagent", "Asking a subagent", "Asked a subagent", "task", "search"),
         _ => (name, name, name, "", "gauge"),
     };

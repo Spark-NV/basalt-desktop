@@ -1,0 +1,268 @@
+//! Which add-ons there are and which the user switched on, kept in addons.json in the Agent's data folder. What is found
+//! on the computer is off until the user switches it on.
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use basalt_common::util::write_atomic;
+use serde::{Deserialize, Serialize};
+
+use crate::skills::{self, remote, Roots, Skill};
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+struct Saved {
+    /// The files of the skills that are on. A project's skill never takes the place of one that is on by its name alone.
+    skills: Vec<PathBuf>,
+    /// The folders and web addresses the user added, as typed.
+    sources: Vec<String>,
+}
+
+/// A place the user added skills from.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Source {
+    pub source: String,
+    pub web: bool,
+    /// How many skills it has here.
+    pub skills: usize,
+}
+
+/// A skill of this computer, on or off.
+#[derive(Clone, Debug)]
+pub struct Found {
+    pub skill: Skill,
+    pub on: bool,
+}
+
+pub struct Store {
+    file: PathBuf,
+    cache: PathBuf,
+    /// Where Basalt looks, without a project and without what the user added.
+    base: Roots,
+    saved: Mutex<Saved>,
+}
+
+/// The home folder and opencode's config folder of this user.
+fn places() -> (PathBuf, PathBuf) {
+    let dir = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let home = dir(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default();
+    let config = dir("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
+    (home, config.join("opencode"))
+}
+
+impl Store {
+    /// The add-ons kept in `root`, the Agent's data folder.
+    pub fn load(root: &Path) -> Result<Self, String> {
+        let (home, config) = places();
+        Self::with(root, home, config)
+    }
+
+    pub fn with(root: &Path, home: PathBuf, config: PathBuf) -> Result<Self, String> {
+        let file = root.join("addons.json");
+        let saved = match std::fs::read(&file) {
+            Ok(t) => serde_json::from_slice(&t).map_err(|e| format!("{}: {e}", file.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Saved::default(),
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        };
+        let base = Roots { home, config, own: root.join("skills"), ..Default::default() };
+        Ok(Store { file, cache: root.join("skill-cache"), base, saved: Mutex::new(saved) })
+    }
+
+    /// Change what is saved; nothing changes when it cannot be written.
+    fn change(&self, f: impl FnOnce(&mut Saved)) -> Result<(), String> {
+        let mut saved = self.saved.lock().unwrap();
+        let mut new = saved.clone();
+        f(&mut new);
+        if new != *saved {
+            write_atomic(&self.file, &serde_json::to_vec_pretty(&new).map_err(|e| e.to_string())?)?;
+            *saved = new;
+        }
+        Ok(())
+    }
+
+    /// The folder for skills of the user's own.
+    pub fn own(&self) -> &Path {
+        &self.base.own
+    }
+
+    fn folders_of(&self, source: &str) -> Vec<PathBuf> {
+        match remote::base(source) {
+            Ok(url) => remote::kept(&self.cache, &url),
+            Err(_) => vec![self.path_of(source)],
+        }
+    }
+
+    fn path_of(&self, source: &str) -> PathBuf {
+        match source.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+                self.base.home.join(rest.trim_start_matches(['/', '\\']))
+            }
+            _ => PathBuf::from(source),
+        }
+    }
+
+    /// Every skill for a chat in `project`, or in none.
+    pub fn skills(&self, project: Option<&Path>) -> Vec<Found> {
+        let saved = self.saved.lock().unwrap().clone();
+        let added = saved.sources.iter().flat_map(|s| self.folders_of(s)).collect();
+        let roots = Roots { project: project.map(Path::to_path_buf), added, ..self.base.clone() };
+        let found = skills::load(&skills::folders(&roots)).into_iter();
+        found.map(|skill| Found { on: saved.skills.contains(&skill.path), skill }).collect()
+    }
+
+    /// The skills that are on for a chat in `project`, one for each id.
+    pub fn active(&self, project: Option<&Path>) -> Vec<Skill> {
+        if self.saved.lock().unwrap().skills.is_empty() {
+            return vec![];
+        }
+        skills::by_id(self.skills(project).into_iter().filter(|f| f.on).map(|f| f.skill))
+    }
+
+    pub fn switch_skills(&self, paths: &[PathBuf], on: bool) -> Result<(), String> {
+        self.change(|s| {
+            s.skills.retain(|p| !paths.contains(p));
+            if on {
+                s.skills.extend(paths.iter().cloned());
+            }
+        })
+    }
+
+    pub fn sources(&self) -> Vec<Source> {
+        let list = self.saved.lock().unwrap().sources.clone();
+        let count = |s: &str| skills::load(&self.folders_of(s)).len();
+        list.into_iter().map(|s| Source { web: remote::base(&s).is_ok(), skills: count(&s), source: s }).collect()
+    }
+
+    /// Add a folder, or a web address whose skills are fetched first. Answers what could not be fetched.
+    pub async fn add_source(&self, source: &str) -> Result<Vec<String>, String> {
+        let source = source.trim();
+        let failed = match remote::base(source) {
+            Ok(url) => remote::pull(&self.cache, &url).await?,
+            Err(_) => {
+                let dir = self.path_of(source);
+                if !dir.is_absolute() {
+                    return Err(format!("{source}: give the folder's full path, or a web address"));
+                }
+                if !dir.is_dir() {
+                    return Err(format!("{source} is not a folder"));
+                }
+                vec![]
+            }
+        };
+        self.change(|s| {
+            if !s.sources.iter().any(|x| x == source) {
+                s.sources.push(source.into());
+            }
+        })?;
+        Ok(failed)
+    }
+
+    /// Forget a source. What was fetched from the web goes; a folder stays as it is.
+    pub fn remove_source(&self, source: &str) -> Result<(), String> {
+        self.change(|s| s.sources.retain(|x| x != source))?;
+        if let Ok(url) = remote::base(source) {
+            let dir = remote::place(&self.cache, &url);
+            if dir.is_dir() {
+                std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Fetch what the added web addresses offer now. Answers what could not be fetched.
+    pub async fn refresh(&self) -> Vec<String> {
+        let list = self.saved.lock().unwrap().sources.clone();
+        let mut failed = Vec::new();
+        for url in list.iter().filter_map(|s| remote::base(s).ok()) {
+            match remote::pull(&self.cache, &url).await {
+                Ok(f) => failed.extend(f),
+                Err(e) => failed.push(e),
+            }
+        }
+        failed
+    }
+
+    /// The file or folder a full path names inside the folder of one of `skills`; None for any other path. A link that
+    /// leads out of the skill does not count.
+    pub fn inside(skills: &[Skill], path: &str) -> Option<PathBuf> {
+        let path = Path::new(path);
+        if !path.is_absolute() {
+            return None;
+        }
+        let real = std::fs::canonicalize(path).ok()?;
+        let of = |s: &Skill| {
+            let whole = if s.owns_folder() { s.folder() } else { &s.path };
+            std::fs::canonicalize(whole).is_ok_and(|w| real.starts_with(w))
+        };
+        skills.iter().any(of).then_some(real)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(dir: &Path, name: &str) -> PathBuf {
+        let dir = dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), format!("---\ndescription: d\n---\n{}", dir.display())).unwrap();
+        dir.join("SKILL.md")
+    }
+    fn store(root: &Path) -> Store {
+        Store::with(&root.join("data"), root.join("home"), root.join("home/.config/opencode")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn found_skills_are_off_until_switched_on_and_stay_as_set() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (home, project) = (tmp.path().join("home"), tmp.path().join("p"));
+        std::fs::create_dir_all(tmp.path().join("data")).unwrap();
+        let mine = write(&home.join(".agents/skills"), "review");
+        let theirs = write(&project.join(".agents/skills"), "review");
+        let s = store(tmp.path());
+        assert!(s.active(Some(&project)).is_empty());
+        assert_eq!(s.skills(None).len(), 1);
+        assert_eq!(s.skills(Some(&project)).len(), 2);
+        s.switch_skills(std::slice::from_ref(&mine), true).unwrap();
+        // a project cannot put its own skill in the place of one that is on
+        assert_eq!(s.active(Some(&project))[0].path, mine);
+        s.switch_skills(std::slice::from_ref(&theirs), true).unwrap();
+        let s = store(tmp.path());
+        assert_eq!(s.active(Some(&project)).iter().map(|s| &s.path).collect::<Vec<_>>(), [&theirs]);
+        assert_eq!(s.active(None)[0].path, mine);
+        s.switch_skills(&[mine, theirs], false).unwrap();
+        assert!(s.active(Some(&project)).is_empty());
+    }
+    #[tokio::test]
+    async fn a_source_is_a_folder_that_exists_or_a_site() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("data")).unwrap();
+        write(&tmp.path().join("home/shared"), "deploy");
+        let s = store(tmp.path());
+        for bad in ["", "shared", "/no/such/folder", "~nobody/x"] {
+            assert!(s.add_source(bad).await.is_err(), "{bad}");
+        }
+        assert_eq!(s.add_source(" ~/shared ").await, Ok(vec![]));
+        s.add_source("~/shared").await.unwrap();
+        assert_eq!(s.sources(), [Source { source: "~/shared".into(), web: false, skills: 1 }]);
+        assert_eq!(s.skills(None)[0].skill.id, "deploy");
+        s.remove_source("~/shared").unwrap();
+        assert!(s.skills(None).is_empty() && tmp.path().join("home/shared/deploy/SKILL.md").exists());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn only_the_files_of_a_skill_are_inside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("home/.claude/skills");
+        write(&dir, "deploy");
+        std::fs::write(dir.join("flat.md"), "x").unwrap();
+        std::fs::write(tmp.path().join("secret"), "x").unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("secret"), dir.join("deploy/link")).unwrap();
+        let skills: Vec<_> = store(tmp.path()).skills(None).into_iter().map(|f| f.skill).collect();
+        let inside = |p: &str| Store::inside(&skills, &format!("{}/{p}", dir.display())).is_some();
+        assert!(inside("deploy") && inside("deploy/SKILL.md") && inside("flat.md"));
+        for out in ["", "deploy/link", "deploy/../../x", "deploy/../../../../secret", "deploy/none"] {
+            assert!(!inside(out), "{out}");
+        }
+        assert!(Store::inside(&skills, "deploy/SKILL.md").is_none());
+    }
+}

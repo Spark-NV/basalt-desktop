@@ -56,7 +56,7 @@ impl Agent {
     }
 }
 
-fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
+pub fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     let mut p = json!({"type": "object", "properties": properties});
     if !required.is_empty() {
         p["required"] = json!(required);

@@ -1,3 +1,4 @@
+pub mod addons;
 pub mod agent_settings;
 pub mod approvals;
 pub mod asking;

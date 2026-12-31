@@ -128,7 +128,7 @@ fn put_cut(app: &App, chat: &str, t: &mut Value, text: &str, cut: &str) {
     t["compacted"] = json!(true);
 }
 
-/// Shorten long tool results from before the latest question, once, when the last round used more than SHORTEN_AT of
+/// Shorten long tool results from before the latest question (a loaded skill stays whole), once, when the last round used more than SHORTEN_AT of
 /// the context. Everything after the cut point is sent as before, so the server's cache holds from the next round on.
 pub fn shorten(app: &App, turns: &Arc<Turns>, max_context: u64) -> usize {
     // turns before a summary are not sent, and the count from before it no longer holds
@@ -140,7 +140,7 @@ pub fn shorten(app: &App, turns: &Arc<Turns>, max_context: u64) -> usize {
     let chat = turns.chat();
     let mut n = 0;
     turns.each(|i, t| {
-        if i < from || i >= last_user || t["role"] != "tool" || t["compacted"] == true {
+        if i < from || i >= last_user || t["role"] != "tool" || t["compacted"] == true || t["skill"].is_string() {
             return false;
         }
         let text = t["content"].as_str().unwrap_or("").to_string();

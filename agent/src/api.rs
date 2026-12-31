@@ -102,6 +102,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/a/v1/settings", get(settings).patch(change_settings))
         .merge(crate::folders::routes())
         .merge(crate::browse::routes())
+        .merge(crate::addons::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(middleware::from_fn(plain_too_large))
         .with_state(app)
@@ -524,6 +525,7 @@ fn reply(
         ("none", _) => agents::talk(&settings),
         _ => None,
     };
+    let agent = if salty { agent } else { crate::addons::equip(app, agent, projects::path(&saved)) };
     if let Some(n) = b.from {
         s.turns.truncate(n);
         if !s.turns.queued(Queue::is_empty) {

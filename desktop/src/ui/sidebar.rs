@@ -214,11 +214,16 @@ impl Desktop {
             )
             .child(self.side_toggle(false, cx));
         let nav = col().flex_none().mt(px(4.)).mb(px(10.)).gap(px(2.)).children(
-            [(Models, "cube", "Models"), (Engine, "gauge", "Engine"), (CodeBench, "bench", "Code Bench")]
-                .into_iter()
-                .map(|(page, symbol, title)| {
-                    tab_stop(action(cx, title, nav_item(symbol, title, s.page == page), move |s| s.go(page)), keyboard)
-                }),
+            [
+                (Models, "cube", "Models"),
+                (Engine, "gauge", "Engine"),
+                (CodeBench, "bench", "Code Bench"),
+                (Addons, "puzzle", "Add-ons"),
+            ]
+            .into_iter()
+            .map(|(page, symbol, title)| {
+                tab_stop(action(cx, title, nav_item(symbol, title, s.page == page), move |s| s.go(page)), keyboard)
+            }),
         );
         let rows = s.sidebar_rows();
         let marks = s.project_marks();

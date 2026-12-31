@@ -41,6 +41,7 @@ pub struct App {
     pub paths: Paths,
     pub work: Work,
     pub settings: SettingsStore,
+    pub addons: basalt_addons::store::Store,
     pub chats: ChatStore,
     pub outputs: Outputs,
     pub jobs: Arc<Jobs>,
@@ -63,6 +64,7 @@ impl App {
     pub fn new(paths: Paths, name: String, token: String) -> Result<Arc<Self>, String> {
         let work = Work::load(&paths)?;
         let settings = SettingsStore::load(paths.settings())?;
+        let addons = basalt_addons::store::Store::load(&paths.root)?;
         let chats = ChatStore::new(paths.chats())?;
         crate::projects::adopt(&work, &chats);
         let outputs = Outputs::new(paths.outputs());
@@ -72,6 +74,7 @@ impl App {
             jobs: Jobs::load(paths.jobs()),
             work,
             settings,
+            addons,
             chats,
             chat_io: Mutex::new(()),
             paths,

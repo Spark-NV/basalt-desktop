@@ -1,3 +1,4 @@
+mod addons_view;
 mod agent_view;
 pub(crate) mod app;
 mod ask_cards;
@@ -139,6 +140,7 @@ fn may_close(window: &mut Window, cx: &mut App) -> bool {
 const FIELDS: &[(&str, &str)] = &[
     ("branch-name", "topic"),
     (basalt_desktop::codebench::COUNT, "12"),
+    (basalt_desktop::addons::SOURCE, "Folder or web address"),
     ("agent-rounds", "0 for no limit"),
     ("agent-prompt", "Instructions for the agent"),
     ("share-port", "Port"),
@@ -413,6 +415,7 @@ impl Desktop {
                         "filter" => ui.s.picker_enter(),
                         "path" => ui.s.browse(ui.s.field(key).into()),
                         "branch-name" => ui.s.create_branch(),
+                        basalt_desktop::addons::SOURCE => ui.s.add_skill_source(),
                         "agent-rounds" | "agent-prompt" => ui.s.save_agent_edit(),
                         "share-port" => ui.s.save_share_port(),
                         "cache-limit" => ui.s.review_limit(),

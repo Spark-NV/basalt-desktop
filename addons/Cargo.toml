@@ -1,0 +1,25 @@
+[package]
+name = "basalt-addons"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Skills and MCP servers for the models of Basalt Desktop"
+publish = false
+
+[dependencies]
+basalt-common = { path = "../common" }
+futures-util = "0.3.34"
+hex = "0.4.3"
+percent-encoding = "2.3.2"
+regex = "1.13.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "stream", "json"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+serde_yaml_ng = "0.10.0"
+sha2 = "0.11.3"
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["full"] }
+
+[dev-dependencies]
+axum = "0.8.9"

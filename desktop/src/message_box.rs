@@ -1,12 +1,14 @@
-//! What the message box does beside taking text: `@` names a file of the project, Up brings back what was sent, and a
+//! What the message box does beside taking text: `@` names a file of the project, `/` a skill, Up brings back what was sent, and a
 //! long paste goes along as a file.
 use crate::state::*;
 use serde_json::{Value as V, json};
 use std::ops::Range;
 
-/// The list of files an `@` opens.
+/// The list of files an `@` opens, or of skills a `/` at the start of the message does.
 #[derive(Default)]
 pub struct Mention {
+    /// The list is one of skills: `files` holds their ids, and this what each is for.
+    pub skills: Option<std::collections::HashMap<String, String>>,
     /// Where the `@` is in the text, while it names a file.
     at: Option<usize>,
     query: String,
@@ -18,12 +20,27 @@ pub struct Mention {
     ticket: u64,
 }
 
+impl Mention {
+    /// The skills that are on: those that fit what is typed, the ones that start with it first.
+    fn offer(&mut self, skills: &[V]) {
+        let id = |s: &V| text(&s["id"]).to_owned();
+        let mut ids: Vec<_> = skills.iter().map(id).filter(|i| in_order(i, &self.query)).collect();
+        ids.sort_by_key(|i| !i.to_lowercase().starts_with(&self.query.to_lowercase()));
+        self.files = ids;
+        self.skills = Some(skills.iter().map(|s| (id(s), text(&s["description"]).to_owned())).collect());
+    }
+}
+
 /// The `@` the text before the caret ends in, and what is typed after it. One inside a word (an address) is none.
 fn at_caret(before: &str) -> Option<(usize, &str)> {
     let at = before.rfind('@')?;
     let query = &before[at + 1..];
     let inside = before[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() || "@/._-".contains(c));
     (!inside && !query.contains(char::is_whitespace)).then_some((at, query))
+}
+/// The skill a message names with a `/` at its very start, as far as it is typed.
+fn skill_at_caret(before: &str) -> Option<&str> {
+    before.strip_prefix('/').filter(|q| !q.contains(|c: char| c.is_whitespace() || c == '/'))
 }
 /// Whether the letters of `query` come in this order in `path`.
 fn in_order(path: &str, query: &str) -> bool {
@@ -48,7 +65,9 @@ impl State {
     }
     /// The message box changed, or the caret moved: `before` is the text up to the caret.
     pub fn mention_typed(&mut self, before: &str) {
+        let skill = skill_at_caret(before);
         let found = at_caret(before).filter(|_| self.chat.folder["id"].is_string());
+        let found = skill.map(|q| (0, q)).or(found);
         let m = &mut self.mention;
         let Some((at, query)) = found else {
             *m = Mention { ticket: m.ticket + 1, ..Default::default() };
@@ -57,20 +76,27 @@ impl State {
         if m.closed == Some(at) || m.at == Some(at) && m.query == query {
             return;
         }
-        if m.at != Some(at) {
+        if m.at != Some(at) || m.skills.is_some() != skill.is_some() {
             m.files.clear();
         }
+        m.skills = skill.map(|_| m.skills.take().unwrap_or_default());
         // until the Agent answers, what no longer fits leaves the list
         m.files.retain(|f| in_order(f, query));
         (m.at, m.query, m.pick, m.closed) = (Some(at), query.to_owned(), 0, None);
         m.ticket += 1;
         let ticket = m.ticket;
-        let route = format!("/a/v1/folders/{}/files?q={}", encode(text(&self.chat.folder["id"])), encode(query));
+        let folder = encode(text(&self.chat.folder["id"]));
+        let route = match skill {
+            Some(_) if folder.is_empty() => "/a/v1/addons/names".into(),
+            Some(_) => format!("/a/v1/addons/names?folder={folder}"),
+            None => format!("/a/v1/folders/{folder}/files?q={}", encode(query)),
+        };
         self.request("agent:request", json!(["GET", route]), move |s, r| {
             if s.mention.ticket != ticket {
                 return;
             }
             match r {
+                Ok(v) if s.mention.skills.is_some() => s.mention.offer(list(&v["skills"])),
                 Ok(v) => s.mention.files = list(&v["files"]).iter().map(|f| text(f).to_owned()).collect(),
                 Err(e) => s.error = e,
             }
@@ -90,7 +116,13 @@ impl State {
     pub fn mention_pick(&mut self, i: usize) -> Option<(Range<usize>, String)> {
         let at = self.mention.at?;
         let path = self.mention.files.get(i)?;
-        let name = if path.contains(char::is_whitespace) { format!("@\"{path}\" ") } else { format!("@{path} ") };
+        let name = if self.mention.skills.is_some() {
+            format!("/{path} ")
+        } else if path.contains(char::is_whitespace) {
+            format!("@\"{path}\" ")
+        } else {
+            format!("@{path} ")
+        };
         let range = at..at + 1 + self.mention.query.len();
         self.close_mention();
         // the next `@` at this place is a new one
@@ -187,6 +219,26 @@ mod tests {
         assert_eq!(s.mention_pick(0), Some((4..5, "@\"docs/my queue.md\" ".into())));
         s.mention_typed("see @docs ");
         assert!(s.outbox.is_empty() && !s.mention_open());
+    }
+    #[test]
+    fn a_slash_at_the_start_offers_the_skills_that_are_on() {
+        let mut s = State::default();
+        for none in ["see /x", "/home/", "/x y", " /x"] {
+            assert_eq!(skill_at_caret(none), None, "{none}");
+        }
+        s.mention_typed("/re");
+        assert_eq!(s.outbox[0]["args"][1], "/a/v1/addons/names");
+        let id = s.outbox.remove(0)["id"].clone();
+        let skills = json!([{"id":"core"},{"id":"cure"},{"id":"review","description":"Looks it over"}]);
+        s.receive(json!({"id":id,"reply":{"ok":true,"value":{"skills":skills}}}));
+        assert_eq!(s.mention.files, ["review", "core", "cure"]);
+        assert_eq!(s.mention.skills.as_ref().unwrap()["review"], "Looks it over");
+        assert_eq!(s.mention_pick(0), Some((0..3, "/review ".into())));
+        let mut s = project();
+        s.mention_typed("/");
+        assert_eq!(s.outbox[0]["args"][1], "/a/v1/addons/names?folder=f%201");
+        s.mention_typed("@a");
+        assert!(s.mention.skills.is_none());
     }
     #[test]
     fn a_closed_list_stays_closed_for_that_at() {

@@ -1,5 +1,8 @@
 //! Basalt Agent: runs beside Basalt Desktop on the user's computer. It owns the agent loop, the workspace tools, the
 //! chats, and Salty's docs, and calls whichever machine runs the model. The app is its screen.
+mod addons;
+#[cfg(test)]
+mod addons_tests;
 mod agents;
 mod api;
 mod app;

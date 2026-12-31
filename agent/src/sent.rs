@@ -10,11 +10,11 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
 
-/// A question as sent: its text files follow it in fenced blocks, and its images go as image parts. `reads` when the
+/// A question as sent: a skill it started comes before it, its text files follow it in fenced blocks, and its images go as image parts. `reads` when the
 /// model can read on in a file that was cut.
 pub fn user_content(t: &Value, reads: bool) -> Value {
     let files = t["files"].as_array().cloned().unwrap_or_default();
-    let mut text = s(t, "content").to_string();
+    let mut text = crate::addons::started(t).map(|s| format!("{s}\n\n")).unwrap_or_default() + s(t, "content");
     for f in files.iter().filter(|f| f["text"].is_string()) {
         text.push_str(&format!("\n\n{}", crate::attached::sent(f, reads)));
     }

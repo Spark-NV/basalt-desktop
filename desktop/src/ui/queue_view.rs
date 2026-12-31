@@ -159,6 +159,7 @@ impl Desktop {
         }
         let m = &self.s.mention;
         let rows = m.files.iter().enumerate().map(|(i, path)| {
+            let skill = m.skills.as_ref().map(|about| about.get(path).cloned().unwrap_or_default());
             let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
             let face = row()
                 .flex_none()
@@ -168,9 +169,12 @@ impl Desktop {
                 .rounded(px(7.))
                 .when(i == m.pick, |d| d.bg(rgb(HOVER)))
                 .hover(|d| d.bg(rgb(HOVER)))
-                .child(icon("file").size(px(15.)))
+                .child(icon(if skill.is_some() { "puzzle" } else { "file" }).size(px(15.)))
                 .child(label(name.to_owned(), 14., FG).flex_none().max_w(relative(0.6)).truncate())
-                .child(ellipsized_middle(dir.to_owned(), "Geist", 13., SOFT));
+                .child(match skill {
+                    Some(about) => label(about, 13., SOFT).flex_1().min_w_0().truncate().into_any_element(),
+                    None => ellipsized_middle(dir.to_owned(), "Geist", 13., SOFT).into_any_element(),
+                });
             div()
                 .id(("mention", i))
                 .cursor_pointer()

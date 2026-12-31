@@ -232,7 +232,9 @@ pub fn join(ctx: &Ctx, turns: &Arc<Turns>, end: bool) -> Result<bool, String> {
     }
     ctx.lap(turns);
     for w in joined {
-        turns.push(w.asked(ctx.mode()));
+        let mut turn = w.asked(ctx.mode());
+        crate::addons::asked(&ctx.app, &turns.chat(), &mut turn);
+        turns.push(turn);
     }
     ctx.asks();
     turns.flush();
@@ -256,7 +258,9 @@ pub fn ask(app: &App, s: &Sess, new: Option<(Waiting, bool)>, mode: Mode) -> Res
     }
     let from = s.turns.read(<[Value]>::len);
     for w in &asked {
-        s.turns.push(w.clone().asked(mode));
+        let mut turn = w.clone().asked(mode);
+        crate::addons::asked(app, &s.id, &mut turn);
+        s.turns.push(turn);
     }
     s.turns.flush();
     if let Err(e) = app.save(s) {

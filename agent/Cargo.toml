@@ -10,6 +10,7 @@ publish = false
 [dependencies]
 axum = "0.8.9"
 base64 = "0.22.1"
+basalt-addons = { path = "../addons" }
 basalt-common = { path = "../common" }
 clap = { version = "4.6.10", features = ["derive"] }
 futures-util = "0.3.34"

@@ -230,6 +230,7 @@ impl Desktop {
         let body = match s.page {
             Chat => self.conversation(false, window, cx),
             CodeBench => self.codebench_page(window, cx),
+            Addons => self.addons_page(window, cx),
             _ => self.server_page(window, cx),
         };
         let mut root = row()

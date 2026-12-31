@@ -53,11 +53,12 @@ pub enum Page {
     Models,
     Engine,
     CodeBench,
+    Addons,
     Settings,
 }
 impl Page {
     pub fn shell(self) -> bool {
-        matches!(self, Self::Chat | Self::Engine | Self::Models | Self::CodeBench | Self::Settings)
+        matches!(self, Self::Chat | Self::Engine | Self::Models | Self::CodeBench | Self::Addons | Self::Settings)
     }
 }
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -121,6 +122,7 @@ pub struct State {
     pub setup: Setup,
     pub bench: crate::benchmark::Benchmark,
     pub codebench: crate::codebench::CodeBench,
+    pub addons: crate::addons::Addons,
     pub composer: crate::composer::Composer,
     pub internet: crate::internet::Internet,
     pub mention: crate::message_box::Mention,
@@ -660,6 +662,7 @@ impl State {
             Page::Models => self.enter_models(),
             Page::Engine => self.refresh_engine(),
             Page::CodeBench => self.enter_codebench(),
+            Page::Addons => self.enter_addons(),
             Page::Settings => self.refresh_settings(),
             Page::Machines => self.discover(),
             Page::Chat => self.load_chats(),

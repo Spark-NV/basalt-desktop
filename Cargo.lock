@@ -828,6 +828,7 @@ dependencies = [
  "axum",
  "basalt-addons",
  "basalt-common",
+ "basalt-consult",
  "base64 0.22.1",
  "clap",
  "futures-util",
@@ -868,6 +869,21 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "basalt-consult"
+version = "0.2.0"
+dependencies = [
+ "axum",
+ "basalt-common",
+ "futures-util",
+ "ignore",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

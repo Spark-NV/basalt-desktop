@@ -75,6 +75,7 @@ impl State {
             return;
         }
         self.ask_of(salty, self.chat.talk, model, &mut body);
+        self.add_consult(salty, &mut body);
         if !salty && !self.chat.streaming {
             self.chat.panel_chosen = false;
         }

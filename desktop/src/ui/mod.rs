@@ -12,6 +12,8 @@ mod code;
 mod codebench_view;
 mod composer_view;
 mod config_view;
+mod consult_popup;
+mod consult_view;
 mod conversation;
 mod dialog;
 mod engine_view;
@@ -146,6 +148,16 @@ const FIELDS: &[(&str, &str)] = &[
     (basalt_desktop::addons::SOURCE, "Folder or web address"),
     (basalt_desktop::mcp::PASTE, "Address, command or JSON"),
     (basalt_desktop::plugins::PASTE, "Package or full path"),
+    (basalt_desktop::consult::KEY, "sk-or-…"),
+    (basalt_desktop::consult::FIND, "Name, such as claude, gpt or deepseek"),
+    (basalt_desktop::consult::DETAILS, "What to look at, what goes wrong, or what you want done"),
+    (basalt_desktop::consult::FILES, "One path in each line. Empty: your model picks them"),
+    (basalt_desktop::consult::LIMIT, ""),
+    (basalt_desktop::consult::ONCE, ""),
+    (basalt_desktop::consult::MONTH, ""),
+    (basalt_desktop::consult::ROLE, "Name of the role"),
+    (basalt_desktop::consult::ABOUT, "What it looks for and how it answers"),
+    (basalt_desktop::consult::GROUP, "Name for these models"),
     ("agent-rounds", "0 for no limit"),
     ("agent-prompt", "Instructions for the agent"),
     ("share-port", "Port"),
@@ -269,6 +281,9 @@ impl Desktop {
                         | "config"
                         | basalt_desktop::mcp::PASTE
                         | basalt_desktop::plugins::PASTE
+                        | basalt_desktop::consult::DETAILS
+                        | basalt_desktop::consult::FILES
+                        | basalt_desktop::consult::ABOUT
                 ));
                 if CODES.contains(&key) {
                     input.replace_on_paste();
@@ -301,6 +316,17 @@ impl Desktop {
                     input.set_mono(true);
                     input.set_font_size(13.);
                     input.set_row_limits(1, 8, 21.);
+                }
+                if key.starts_with("consult-") {
+                    input.set_font_size(14.);
+                    input.set_row_limits(1, 1, 21.);
+                }
+                if matches!(
+                    key,
+                    basalt_desktop::consult::DETAILS | basalt_desktop::consult::FILES | basalt_desktop::consult::ABOUT
+                ) {
+                    input.newline_on_enter();
+                    input.set_row_limits(2, 8, 21.);
                 }
                 if key == "agent-prompt" {
                     input.newline_on_enter();
@@ -435,6 +461,10 @@ impl Desktop {
                         basalt_desktop::addons::SOURCE => ui.s.add_skill_source(),
                         basalt_desktop::mcp::PASTE => ui.s.add_mcp(),
                         basalt_desktop::plugins::PASTE => ui.s.add_plugin(),
+                        basalt_desktop::consult::KEY => ui.s.save_consult_key(),
+                        basalt_desktop::consult::ONCE | basalt_desktop::consult::MONTH => ui.s.save_consult_limits(),
+                        basalt_desktop::consult::GROUP => ui.s.save_consult_group(),
+                        k if k.starts_with("consult-") => {}
                         "agent-rounds" | "agent-prompt" => ui.s.save_agent_edit(),
                         "share-port" => ui.s.save_share_port(),
                         "cache-limit" => ui.s.review_limit(),

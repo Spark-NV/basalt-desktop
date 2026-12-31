@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["desktop", "common", "manager", "agent", "addons", "xtask", "tools/sign", "tools/fake-engine"]
+members = ["desktop", "common", "manager", "agent", "addons", "consult", "xtask", "tools/sign", "tools/fake-engine"]
 
 [workspace.package]
 version = "0.2.0"

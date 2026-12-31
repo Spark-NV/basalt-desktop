@@ -9,6 +9,7 @@ pub mod chat;
 pub mod checks;
 pub mod codebench;
 pub mod composer;
+pub mod consult;
 pub mod context_usage;
 pub mod demo;
 pub mod downloads;

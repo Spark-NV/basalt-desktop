@@ -194,12 +194,15 @@ impl Desktop {
             "question" => format!("{server} asks you"),
             "web" => format!("Wants to read a page of {}", text(&p["site"])),
             "visit" => format!("{server} wants you to open a page"),
-            _ => return None,
+            _ => return consult_view::title(p),
         })
     }
 
     /// The card's middle and buttons for them.
     pub(super) fn mcp_card(&self, p: &V, cx: &Cx) -> Div {
+        if consult_view::title(p).is_some() {
+            return self.consult_card(p, cx);
+        }
         let a = &self.s.chat.approval;
         let id = text(&p["id"]).to_owned();
         let to = |f: fn(&mut State, &str)| {

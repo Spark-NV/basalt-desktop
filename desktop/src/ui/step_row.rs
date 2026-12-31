@@ -48,6 +48,11 @@ pub(super) fn description(call: &V, result: &V, live: bool, salty: bool, folder:
         "read_mcp_resource" => ("Read", "Reading", "Read", "uri", "file"),
         "webfetch" => ("Read", "Reading", "Read", "url", "file"),
         "task" => ("Asked a subagent", "Asking a subagent", "Asked a subagent", "task", "search"),
+        "consult" => ("Consulted on", "Consulting on", "Consult on", "ask", "consult"),
+        "consulted" => ("Asked", "Asking", "Asked", "who", "ask"),
+        "hands_off" => ("Took over the job", "Taking over the job", "Take over the job", "", "consult"),
+        "brief" => ("Wrote the brief", "Writing the brief", "Brief", "goal", "plan"),
+        "verify" => ("Checked the work", "Checking the work", "Check the work", "", "check"),
         _ => (name, name, name, "", "gauge"),
     };
     let mcp = &result["mcp"];
@@ -96,7 +101,8 @@ pub(super) fn description(call: &V, result: &V, live: bool, salty: bool, folder:
         (format!("Denied: {}", ask.to_lowercase()), String::new())
     } else if running {
         // a subagent that waits for the engine says so
-        (doing.into(), text(&result["retry"]["why"]).into())
+        let why = text(&result["retry"]["why"]);
+        (doing.into(), if why.is_empty() { text(&result["note"]) } else { why }.into())
     } else if in_background(result) {
         ("Runs".into(), text(&result["note"]).into())
     } else if let Some(n) = result["edit"]["added"].as_u64() {
@@ -204,6 +210,7 @@ impl Desktop {
         let command = text(&t["command"]).split_whitespace().collect::<Vec<_>>().join(" ");
         let verb = match (command.is_empty(), text(&t["note"])) {
             (false, _) => "Ended:",
+            _ if t["pushed"] == true => "Reminded of what is left",
             (true, "copied") => "Commands run in the chat this was copied from",
             _ => "Commands ended with Basalt",
         };
@@ -289,6 +296,10 @@ impl Desktop {
             let diff = stream.diffs.get(key, mark, || code::Diff::new(diff, path));
             return Some(diff.block(Some(&place)).into_any_element());
         }
+        // each answer opens under the model that gave it
+        if r["consult"]["asked"].is_string() {
+            return None;
+        }
         let result = text(&r["content"]);
         let value = if let Some(out) = r["output"].as_str() {
             format!("$ {}\n{out}", text(&r["command"])).trim_end().into()
@@ -307,7 +318,8 @@ impl Desktop {
         if value.is_empty() {
             return None;
         }
-        let prose = matches!(name, "task" | "read_doc" | "search_docs") && !result.starts_with("Error");
+        let prose = matches!(name, "task" | "consult" | "consulted" | "verify" | "read_doc" | "search_docs")
+            && !result.starts_with("Error");
         let font_size = if prose {
             13.5
         } else if salty {

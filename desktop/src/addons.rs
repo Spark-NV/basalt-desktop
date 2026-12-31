@@ -69,6 +69,12 @@ impl State {
         self.refresh_mcp();
         self.plugins.problem.clear();
         self.refresh_plugins();
+        self.consult.problem.clear();
+        self.refresh_consult(|s| {
+            if s.consult.view["key"] == true {
+                s.find_consult_models();
+            }
+        });
     }
 
     pub fn switch_skill(&mut self, path: &str, on: bool) {
@@ -141,6 +147,7 @@ mod tests {
         answer(&mut s, json!({"ok":true,"value":view()}));
         answer(&mut s, json!({"ok":true,"value":{"servers":[],"offered":[]}}));
         answer(&mut s, json!({"ok":true,"value":{"plugins":[],"offered":[]}}));
+        answer(&mut s, json!({"ok":true,"value":{"key":false}}));
         let groups = s.addons.groups();
         let shown: Vec<_> = groups.iter().map(|g| (g.project, g.skills.len())).collect();
         assert_eq!(shown, [(None, 2), (Some("site"), 1)]);

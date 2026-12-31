@@ -105,6 +105,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::addons::routes())
         .merge(crate::mcp::routes())
         .merge(crate::plugins::routes())
+        .merge(crate::consult::routes())
         .merge(crate::webpage::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(middleware::from_fn(plain_too_large))
@@ -369,6 +370,9 @@ struct Send {
     resume: bool,
     /// The user's pick for a question of the model: the reply goes on once every question has its answer.
     answer: Option<Answer>,
+    /// Ask models outside this computer first (`consult`).
+    #[serde(default)]
+    consult: Value,
 }
 
 #[derive(Deserialize)]
@@ -431,6 +435,7 @@ async fn send(State(app): S, Path(id): Path<String>, Json(b): Json<Send>) -> R {
         registration.as_mut().ok_or_else(|| Bad(StatusCode::SERVICE_UNAVAILABLE, "Agent is closing".into()))?;
     let s = session(&app, &id)?;
     let running = s.running.lock().unwrap().is_some();
+    crate::consult::check(&app, &b.consult, running || b.model.is_empty())?;
     let conflict = |why: &str| Err(Bad(StatusCode::CONFLICT, why.into()));
     if running && (b.from.is_some() || b.answer.is_some()) {
         return conflict("a reply is already running in this chat");
@@ -485,6 +490,9 @@ fn question(app: &App, s: &Sess, b: &Send, skill: Value) -> Result<Waiting, Bad>
     let mut q = json!({"role": "user", "content": b.text});
     if !skill.is_null() {
         q["skill"] = skill;
+    }
+    if b.consult.is_object() {
+        q["consult"] = b.consult.clone();
     }
     if b.agent == "work" {
         q["mode"] = json!(b.mode);
@@ -564,10 +572,15 @@ fn reply(
     let (a, s2) = (app.clone(), s.clone());
     let mut keeper = Keeper::start(app, s);
     replies.spawn(async move {
+        let agent = crate::consult::begin(&ctx, &s2.turns, agent).await;
         let mut out = run(&ctx, &s2.turns, agent.as_ref(), true).await;
         let mut answered = false;
         loop {
             answered |= out != Outcome::Stopped;
+            if crate::consult::handsoff::goes_on(&s2.turns, &out) {
+                out = run(&ctx, &s2.turns, agent.as_ref(), true).await;
+                continue;
+            }
             if out == Outcome::Done {
                 // what was sent during the last words is answered next
                 match queue::join(&ctx, &s2.turns, true) {

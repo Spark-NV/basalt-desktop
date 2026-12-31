@@ -42,6 +42,7 @@ pub struct App {
     pub work: Work,
     pub settings: SettingsStore,
     pub addons: basalt_addons::store::Store,
+    pub consult: basalt_consult::store::Store,
     pub chats: ChatStore,
     pub outputs: Outputs,
     pub jobs: Arc<Jobs>,
@@ -65,6 +66,7 @@ impl App {
         let work = Work::load(&paths)?;
         let settings = SettingsStore::load(paths.settings())?;
         let addons = basalt_addons::store::Store::load(&paths.root)?;
+        let consult = basalt_consult::store::Store::load(paths.root.join("consult.json"))?;
         let chats = ChatStore::new(paths.chats())?;
         crate::projects::adopt(&work, &chats);
         let outputs = Outputs::new(paths.outputs());
@@ -75,6 +77,7 @@ impl App {
             work,
             settings,
             addons,
+            consult,
             chats,
             chat_io: Mutex::new(()),
             paths,

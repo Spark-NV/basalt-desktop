@@ -39,7 +39,7 @@ impl Desktop {
         } else if a.problem.is_empty() {
             contents = contents.child(label("Looking for skills…", 14., SOFT));
         }
-        contents = contents.child(self.mcp_servers(cx)).child(self.plugins(cx));
+        contents = contents.child(self.mcp_servers(cx)).child(self.plugins(cx)).child(self.consult_section(cx));
         if !a.view.is_null() {
             contents = contents.child(self.web_pages(cx));
         }

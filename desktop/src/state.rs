@@ -125,6 +125,7 @@ pub struct State {
     pub addons: crate::addons::Addons,
     pub mcp: crate::mcp::Mcp,
     pub plugins: crate::plugins::Plugins,
+    pub consult: crate::consult::Consult,
     pub composer: crate::composer::Composer,
     pub internet: crate::internet::Internet,
     pub mention: crate::message_box::Mention,

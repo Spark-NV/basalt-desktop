@@ -72,6 +72,7 @@ fn mode_copy(mode: Mode) -> (&'static str, &'static str, &'static str) {
 const WORD: f32 = 140.;
 const MODEL_NAME: f32 = 190.;
 const INTERNET: &str = "Internet";
+const CONSULT: &str = "Consult";
 fn composer_trigger(symbol: &'static str, title: &str) -> Div {
     composer_button(symbol, title, if title.is_empty() { 0x6c6f76 } else { SOFT })
 }
@@ -177,18 +178,23 @@ impl Desktop {
                 let submit = if ready && c.streaming { 72. } else { 32. };
                 let room = width.min(760.) - 2. * 28. - 26. - submit - 8. - ring - 44. - 20. - name.min(120.);
                 let title = (!c.talk).then_some(title);
-                let words = [project, title, level.as_deref(), Some(INTERNET)].into_iter().flatten();
-                let brief =
-                    model.is_some() && words.map(|w| 44. + text_width(cx, w, 13.).min(WORD)).sum::<f32>() > room;
+                let words = [project, title, level.as_deref(), Some(CONSULT)].into_iter().flatten();
+                // where even the icons leave the model no name, Consult is only in the "+" menu
+                let icons = 32. * (words.clone().count() + 1) as f32;
+                let consulted = model.is_none() || room + name.min(120.) >= icons + 32.;
+                let taken = 34. + words.map(|w| 44. + text_width(cx, w, 13.).min(WORD)).sum::<f32>();
+                let brief = taken > room;
+                // the globe says it without its word, so that one is the first to go
+                let globe = taken + text_width(cx, INTERNET, 13.) + 10. > room;
                 let face = |symbol, word: &str| composer_button(symbol, if brief { "" } else { word }, SOFT);
                 let tip = |word: &str| brief.then(|| word.to_owned());
                 let controls = row()
-                    .gap(px(2.))
+                    .gap(px(if brief { 0. } else { 2. }))
                     .map(|d| if model.is_some() { d.flex_none() } else { d.flex_1().min_w_0().flex_wrap() })
                     .child(self.composer_menu("plus", composer_trigger("plus", ""), None, cx))
                     .when_some(project, |d, name| {
-                        // beside the icons of the mode, the thinking and the internet, down to its own icon
-                        let left = room - 3. * 34. - 2.;
+                        // beside the icons of the mode, the thinking, the internet and Consult, down to its own icon
+                        let left = room - 4. * 34. - 2.;
                         let button = composer_button("folder", if brief && left < 80. { "" } else { name }, SOFT)
                             .when(brief, |d| d.max_w(px(left.clamp(32., 42. + WORD))));
                         d.child(self.composer_menu("project-menu", button, tip(name), cx))
@@ -202,7 +208,8 @@ impl Desktop {
                             d.child(self.composer_menu("think", face("bulb", level), tip(level), cx))
                         }
                     })
-                    .child(self.internet_toggle(brief, cx));
+                    .child(self.internet_toggle(globe, cx))
+                    .when(consulted, |d| d.child(self.consult_button(brief, cx)));
                 let right = row()
                     .gap(px(8.))
                     .when(model.is_some(), |d| d.flex_1().min_w_0().justify_end())
@@ -271,6 +278,11 @@ impl Desktop {
             ("globe-off", "Internet is blocked for every model. Click to allow it")
         };
         self.composer_toggle("internet-toggle", INTERNET, symbol, on, brief, tip, cx, State::toggle_internet)
+    }
+    /// Opens the popup that asks models outside this computer.
+    fn consult_button(&self, brief: bool, cx: &Cx) -> Stateful<Div> {
+        let tip = "Ask stronger models about a bug, a feature or a plan, or hand the whole job over";
+        self.composer_toggle("consult-open", CONSULT, "consult", true, brief, tip, cx, State::open_consult)
     }
     /// A button that is on or off, and says which by its icon and ink.
     #[allow(clippy::too_many_arguments)]
@@ -349,6 +361,12 @@ impl Desktop {
                     "attach",
                     plus_row(cx, "attach", icon("clip"), text("attach", "Attach files")),
                     |s| s.picker("attach"),
+                ))
+                .child(action(
+                    cx,
+                    "plus-consult",
+                    plus_row(cx, "plus-consult", icon("consult"), text("plus-consult", CONSULT)),
+                    State::open_consult,
                 ))
                 .child(action(
                     cx,

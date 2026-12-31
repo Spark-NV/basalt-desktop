@@ -16,6 +16,7 @@ mod commands;
 #[cfg(test)]
 mod commands_tests;
 mod compact;
+mod consult;
 mod docs;
 mod folders;
 mod interrupted;

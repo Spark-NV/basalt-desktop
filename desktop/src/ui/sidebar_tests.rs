@@ -557,9 +557,9 @@ fn thinking_turns_on_and_off_in_place_by_click_and_by_key(cx: &mut TestAppContex
         assert_eq!(stored(), value);
         assert_eq!(places(win), on, "nothing moves when it is {value}");
     }
-    // the last focus stop of the window but the internet's; it keeps the focus, so another key turns it back
+    // the last focus stop but the internet's and Consult's; it keeps the focus, so another key turns it back
     win.update(|w, app| view.update(app, |ui, cx| ui.focus.focus(w, cx)));
-    win.simulate_keystrokes("shift-tab shift-tab");
+    win.simulate_keystrokes("shift-tab shift-tab shift-tab");
     for (key, value) in [("enter", "off"), ("space", "on"), ("space", "off")] {
         win.simulate_keystrokes(key);
         win.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse(key).unwrap() });

@@ -8,6 +8,9 @@ packed into the installers.
 Salty: the pixel art and its animations are Cobble by DumiFlex (https://github.com/DumiFlex/pixel-mascots), MIT
 licensed (full text at the end of this file).
 
+PAL: roles and workflows of Consult are written after PAL MCP Server
+(https://github.com/BeehiveInnovations/pal-mcp-server), Apache License 2.0 (full text below).
+
 The Rust crates below are grouped by license text.
 
 MIT License (MIT): 678 crates

@@ -298,6 +298,7 @@ impl Desktop {
                 return root.child(self.uninstall_dialog(cx));
             }
             let dialog = match mode {
+                basalt_desktop::consult::POPUP => self.consult_popup(cx),
                 "model-fit" => self.fit_dialog(window, cx),
                 "versions" => self.version_picker(window, cx),
                 "model-settings" => self.model_editor(window, cx),

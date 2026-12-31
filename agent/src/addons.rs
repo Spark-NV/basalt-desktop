@@ -24,6 +24,32 @@ type R = Result<Json<Value>, Bad>;
 
 const READS_FULL_PATHS: &str = "The files of a skill are read, listed and searched by their full path.";
 
+/// The agent of a plain chat, which has only what is added to it.
+pub fn plain() -> Agent {
+    Agent {
+        name: "The assistant",
+        prompt: String::new(),
+        tools: vec![],
+        max_rounds: 0,
+        serial_tasks: false,
+        last_round: "",
+        kind: Kind::Talk,
+        mcp: Default::default(),
+    }
+}
+
+/// `read` for a plain chat: skills, and what is kept of a long result.
+pub fn reader() -> Value {
+    tool(
+        "read",
+        "Read a text file of a skill, or a result that was cut. Lines come numbered; read long files in parts.",
+        json!({"path": {"type": "string", "description": "Full path"},
+            "from": {"type": "integer", "description": "First line, from 1"},
+            "limit": {"type": "integer", "description": "How many lines"}}),
+        &["path"],
+    )
+}
+
 /// `agent` with the add-ons that are on for a chat in `project`. A plain chat, whose model may have no agent, gets one.
 /// `pictures` when the model takes images.
 pub fn equip(app: &App, agent: Option<Agent>, project: Option<&Path>, pictures: bool) -> Option<Agent> {
@@ -35,16 +61,7 @@ pub fn equip(app: &App, agent: Option<Agent>, project: Option<&Path>, pictures: 
     if !skilled && servers.is_empty() && !web {
         return agent;
     }
-    let mut agent = agent.unwrap_or(Agent {
-        name: "The assistant",
-        prompt: String::new(),
-        tools: vec![],
-        max_rounds: 0,
-        serial_tasks: false,
-        last_round: "",
-        kind: Kind::Talk,
-        mcp: Default::default(),
-    });
+    let mut agent = agent.unwrap_or_else(plain);
     let mut parts = vec![std::mem::take(&mut agent.prompt)];
     let told: Vec<Skill> = active.iter().cloned().chain(served.iter().map(Served::told)).collect();
     parts.extend(skills::guidance(told.iter()));
@@ -57,23 +74,16 @@ pub fn equip(app: &App, agent: Option<Agent>, project: Option<&Path>, pictures: 
     parts.extend(servers.instructions());
     agent.prompt = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n");
     let words = |d: &str| json!({"type": "string", "description": d});
-    let path = words("Full path");
     if skilled {
         let id = json!({"id": words(skills::ID_DESCRIPTION)});
         agent.tools.push(tool(skills::TOOL, skills::TOOL_DESCRIPTION, id, &["id"]));
     }
     if agent.kind == Kind::Talk {
         // also for what is kept of a long result
-        agent.tools.push(tool(
-            "read",
-            "Read a text file of a skill, or a result that was cut. Lines come numbered; read long files in parts.",
-            json!({"path": path, "from": {"type": "integer", "description": "First line, from 1"},
-                "limit": {"type": "integer", "description": "How many lines"}}),
-            &["path"],
-        ));
+        agent.tools.push(reader());
         if skilled {
             let list = "List the files and subfolders of a skill.";
-            agent.tools.push(tool("list", list, json!({"path": path}), &["path"]));
+            agent.tools.push(tool("list", list, json!({"path": words("Full path")}), &["path"]));
         }
     }
     if web {

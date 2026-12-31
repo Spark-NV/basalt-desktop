@@ -33,6 +33,9 @@ pub async fn exec(
     if let Some(answer) = crate::addons::exec(&ctx.app, agent, name, &args, turns, t, max) {
         return answer;
     }
+    if let Some(answer) = crate::consult::exec(ctx, agent, name, &args, turns, t, max).await {
+        return answer;
+    }
     if let Some(answer) = crate::mcp::exec(ctx, agent, name, &args, turns, t, max).await {
         return answer;
     }
@@ -224,7 +227,8 @@ async fn workspace(
         turns.checkpoint(&ctx.app)?;
     }
     let work = &ctx.app.work;
-    let mut answer = work.tool(&folder.id, name, args, ctx.mode(), max)?;
+    let mode = crate::consult::handsoff::mode(ctx, turns, name);
+    let mut answer = work.tool(&folder.id, name, args, mode, max)?;
     if let Answer::Pending(mut p) = answer {
         // the card says how the command is to run
         for how in ["background", "timeout"] {

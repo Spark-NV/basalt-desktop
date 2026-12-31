@@ -13,7 +13,7 @@ const HANDS_OFF_ABOUT: &str = "Your model gets clear what you want, shows you a 
                                builds, tests and checks by itself. You get the finished work and a report.";
 
 /// A choice among several, told by its ink and frame.
-fn choice(word: impl Into<SharedString>, on: bool) -> Div {
+pub(super) fn choice(word: impl Into<SharedString>, on: bool) -> Div {
     row()
         .flex_none()
         .h(px(30.))

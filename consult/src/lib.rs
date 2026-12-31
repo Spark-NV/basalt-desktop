@@ -9,6 +9,7 @@ pub mod catalog;
 pub mod chatgpt;
 pub mod connect;
 pub mod pack;
+pub mod providers;
 pub mod roles;
 pub mod store;
 pub mod workflows;

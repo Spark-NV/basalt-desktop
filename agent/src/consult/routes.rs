@@ -4,6 +4,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use basalt_consult::providers::Via;
 use basalt_consult::store::Group;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -23,6 +24,8 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/a/v1/consult/sign-in/leave", post(leave))
         .route("/a/v1/consult/sign-out", post(sign_out))
         .route("/a/v1/consult/pick", post(pick))
+        .route("/a/v1/consult/providers", post(providers))
+        .route("/a/v1/consult/via", post(via))
         .route("/a/v1/consult/limits", post(limits))
         .route("/a/v1/consult/role", post(role))
         .route("/a/v1/consult/group", post(group))
@@ -105,6 +108,31 @@ async fn pick(State(app): S, Json(b): Json<Pick>) -> R {
         app.consult.model(&b.model).await?;
     }
     app.consult.pick(&b.model, b.on)?;
+    view(&app)
+}
+
+#[derive(Deserialize)]
+struct Of {
+    model: String,
+}
+
+/// Who offers a model.
+async fn providers(State(app): S, Json(b): Json<Of>) -> R {
+    online(&app)?;
+    Ok(Json(json!(*app.consult.providers(&b.model).await?)))
+}
+
+#[derive(Deserialize)]
+struct Choice {
+    model: String,
+    via: Via,
+}
+
+async fn via(State(app): S, Json(b): Json<Choice>) -> R {
+    if b.via.needs_list() {
+        online(&app)?;
+    }
+    app.consult.set_via(&b.model, b.via).await?;
     view(&app)
 }
 

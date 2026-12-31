@@ -1,6 +1,6 @@
 //! What is kept of Consult between chats: the key, the sign-in, the chosen models, the limits and what
 //! was spent. It is one file that only the user can read.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,6 +15,7 @@ use tokio::task::AbortHandle;
 use crate::catalog::{self, Model};
 use crate::chatgpt::{self, Login, Place};
 use crate::connect::{self, Answer, Ask};
+use crate::providers::{self, Provider, Via};
 use crate::roles::{self, Role};
 
 /// The prices are read again after this long.
@@ -32,6 +33,8 @@ struct Saved {
     chatgpt: Login,
     /// The models the user picked to ask from.
     models: Vec<String>,
+    /// Who runs them, where the user chose it.
+    via: BTreeMap<String, Via>,
     /// The roles the user wrote.
     roles: Vec<Role>,
     groups: Vec<Group>,
@@ -45,8 +48,8 @@ struct Saved {
 
 impl Default for Saved {
     fn default() -> Self {
-        let (openrouter, chatgpt, models, roles, groups, spent) = Default::default();
-        Saved { openrouter, chatgpt, models, roles, groups, once: 1., month: 20., private: true, spent }
+        let (openrouter, chatgpt, models, via, roles, groups, spent) = Default::default();
+        Saved { openrouter, chatgpt, models, via, roles, groups, once: 1., month: 20., private: true, spent }
     }
 }
 
@@ -57,6 +60,10 @@ impl Saved {
             CHATGPT => self.chatgpt.is_in(),
             _ => false,
         }
+    }
+
+    fn via(&self, id: &str) -> Via {
+        self.via.get(id).cloned().unwrap_or_default()
     }
 
     /// The picked models whose connection is there.
@@ -88,8 +95,8 @@ pub struct Who {
     pub role: String,
 }
 
-/// The models of a connection, and when they were read.
-type List = (Instant, Arc<Vec<Model>>);
+/// The models of a connection or the providers of a model, and when they were read.
+type List<T> = (Instant, Arc<Vec<T>>);
 
 pub struct Store {
     file: PathBuf,
@@ -98,7 +105,9 @@ pub struct Store {
     http: Client,
     saved: Mutex<Saved>,
     /// The models of each connection.
-    lists: Mutex<HashMap<&'static str, List>>,
+    lists: Mutex<HashMap<&'static str, List<Model>>>,
+    /// The providers of a model, and when they were read.
+    providers: Mutex<HashMap<String, List<Provider>>>,
     /// The sign-in that waits for the browser, with its number.
     signing: Mutex<Option<(u64, AbortHandle)>>,
     /// What went wrong with the last one.
@@ -136,8 +145,8 @@ impl Store {
             Err(e) => return Err(format!("{}: {e}", file.display())),
         };
         let (http, saved) = (connect::client(), Mutex::new(saved));
-        let (lists, signing, trouble, renewing) = Default::default();
-        Ok(Store { file, base, openai, http, saved, lists, signing, trouble, renewing })
+        let (lists, providers, signing, trouble, renewing) = Default::default();
+        Ok(Store { file, base, openai, http, saved, lists, providers, signing, trouble, renewing })
     }
 
     fn change(&self, f: impl FnOnce(&mut Saved)) -> Result<(), String> {
@@ -253,6 +262,49 @@ impl Store {
         Ok(list)
     }
 
+    /// Who offers a model on OpenRouter, from the last few hours.
+    pub async fn providers(&self, id: &str) -> Result<Arc<Vec<Provider>>, String> {
+        if let Some((at, list)) = self.providers.lock().unwrap().get(id) {
+            if at.elapsed() < FRESH {
+                return Ok(list.clone());
+            }
+        }
+        if !self.list(OPENROUTER).await?.iter().any(|m| m.id == id) {
+            return Err(format!("{id} is not on OpenRouter."));
+        }
+        let key = self.saved.lock().unwrap().openrouter.clone();
+        let model = catalog::split(id).map_or(id, |x| x.1);
+        let list = connect::openrouter_providers(&self.http, &self.base, &key, model).await?;
+        let list = Arc::new(providers::parse(&list));
+        self.providers.lock().unwrap().insert(id.to_owned(), (Instant::now(), list.clone()));
+        Ok(list)
+    }
+
+    /// Choose who runs a model.
+    pub async fn set_via(&self, id: &str, via: Via) -> Result<(), String> {
+        if !self.picked().iter().any(|m| m == id) {
+            return Err(format!("{id} is not on your list."));
+        }
+        if via.needs_list() {
+            let list = self.providers(id).await?;
+            if matches!(&via, Via::Only(tag) if !list.iter().any(|p| p.tag == *tag)) {
+                return Err("This provider does not offer the model any more.".into());
+            }
+        }
+        self.change(|s| {
+            s.via.remove(id);
+            if via != Via::Automatic {
+                s.via.insert(id.to_owned(), via);
+            }
+        })
+    }
+
+    /// A model with the price of the provider the user chose, as far as its providers were read.
+    fn routed(&self, m: &Model, via: &Via) -> Model {
+        let known = self.providers.lock().unwrap().get(&m.id).map(|(_, list)| list.clone());
+        via.apply(m, known.as_deref().map_or(&[], Vec::as_slice))
+    }
+
     /// Every model there is, and what kept some of them away.
     pub async fn all_models(&self) -> (Vec<Model>, Vec<String>) {
         let (mut out, mut problems) = (vec![], vec![]);
@@ -262,6 +314,15 @@ impl Store {
                     Ok(list) => out.extend(list.iter().cloned()),
                     Err(e) => problems.push(e),
                 }
+            }
+        }
+        let via = self.saved.lock().unwrap().via.clone();
+        for m in &mut out {
+            if let Some(via) = via.get(&m.id) {
+                if via.needs_list() {
+                    problems.extend(self.providers(&m.id).await.err());
+                }
+                *m = self.routed(m, via);
             }
         }
         (out, problems)
@@ -281,7 +342,8 @@ impl Store {
             Some((CHATGPT, _)) => self.list(CHATGPT).await?,
             _ => self.list(OPENROUTER).await?,
         };
-        let found = list.iter().find(|m| m.id == id).cloned();
+        let via = self.saved.lock().unwrap().via(id);
+        let found = list.iter().find(|m| m.id == id).map(|m| self.routed(m, &via));
         found.ok_or_else(|| format!("{id} is not offered any more. Take it off the list on the Add-ons page."))
     }
 
@@ -294,6 +356,8 @@ impl Store {
             s.models.retain(|m| m != id);
             if on {
                 s.models.push(id.to_owned());
+            } else {
+                s.via.remove(id);
             }
         })
     }
@@ -383,11 +447,11 @@ impl Store {
         wrote: impl FnMut(usize),
     ) -> Result<Answer, String> {
         let Some((to, model)) = catalog::split(id) else { return Err(format!("{id} is no model")) };
-        let (key, private) = {
+        let (key, private, via) = {
             let s = self.saved.lock().unwrap();
-            (s.openrouter.clone(), s.private)
+            (s.openrouter.clone(), s.private, s.via(id))
         };
-        let ask = Ask { model, role, messages, write, private };
+        let ask = Ask { model, role, messages, write, private, via };
         if to == CHATGPT {
             return chatgpt::ask(&self.http, &self.openai, &self.token().await?, &ask, wrote).await;
         }
@@ -407,9 +471,14 @@ impl Store {
         let left = self.left();
         let s = self.saved.lock().unwrap();
         let lists = self.lists.lock().unwrap();
-        let named = |id: &String| match lists.values().flat_map(|(_, l)| l.iter()).find(|m| m.id == *id) {
-            Some(m) => json!(m),
-            None => json!({"id": id, "name": catalog::split(id).map_or(id.as_str(), |x| x.1)}),
+        let named = |id: &String| {
+            let via = s.via(id);
+            let mut v = match lists.values().flat_map(|(_, l)| l.iter()).find(|m| m.id == *id) {
+                Some(m) => json!(self.routed(m, &via)),
+                None => json!({"id": id, "name": catalog::split(id).map_or(id.as_str(), |x| x.1)}),
+            };
+            v["via"] = json!(via);
+            v
         };
         let chatgpt = json!({"on": s.chatgpt.is_in(), "known": s.chatgpt.is_known(), "email": s.chatgpt.email,
             "signing": self.signing.lock().unwrap().is_some()});
@@ -430,11 +499,14 @@ mod tests {
     async fn openrouter() -> String {
         let list = json!({"data": [{"id": "a/b", "name": "B", "context_length": 9,
             "pricing": {"prompt": "0.01", "completion": "0.02"}}]});
+        let offers = json!({"data": {"endpoints": [{"tag": "p/us", "provider_name": "P", "status": 0,
+            "pricing": {"prompt": "0.1", "completion": "0.2"}}]}});
         let chat = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\
             \"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n";
         let app = Router::new()
             .route("/key", get(|| async { "{}" }))
             .route("/models", get(move || async move { Json(list) }))
+            .route("/models/a/b/endpoints", get(move || async move { Json(offers) }))
             .route("/chat/completions", post(move || async move { chat }));
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
@@ -462,6 +534,13 @@ mod tests {
         let messages = [json!({"role": "user", "content": "x"})];
         let a = s.ask("openrouter:a/b", "r", &messages, 5, |_| {}).await.unwrap();
         assert!((a.cost.unwrap() - 0.2).abs() < 1e-9);
+        // a picked provider counts with its own price
+        let of = |tag: &str| Via::Only(tag.into());
+        assert!(s.set_via("openrouter:a/b", of("q")).await.is_err() && s.set_via("x", Via::Cheapest).await.is_err());
+        s.set_via("openrouter:a/b", of("p/us")).await.unwrap();
+        let m = &s.view()["models"][0];
+        assert_eq!((&m["read"], &m["through"], &m["via"]), (&json!(0.1), &json!("P (us)"), &json!({"only": "p/us"})));
+        assert_eq!(s.models().await.unwrap()[0].write, 0.2);
         // another start reads it back
         let again = Store::at(file.clone(), "http://127.0.0.1:9".into(), Place::default()).unwrap();
         assert!((again.left() - 19.8).abs() < 1e-9 && again.ready());

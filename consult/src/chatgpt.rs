@@ -367,7 +367,8 @@ pub async fn models(http: &Client, place: &Place, token: &str) -> Result<Vec<Mod
     let model = |m: &Value| {
         let id = m["slug"].as_str()?;
         let name = m["display_name"].as_str().unwrap_or(id);
-        Some(Model { id: format!("chatgpt:{id}"), name: format!("ChatGPT: {name}"), context: 0, read: 0., write: 0. })
+        let (id, name) = (format!("chatgpt:{id}"), format!("ChatGPT: {name}"));
+        Some(Model { id, name, context: 0, read: 0., write: 0., through: None })
     };
     Ok(shown.filter(|m| m["visibility"] == "list").filter_map(model).collect())
 }

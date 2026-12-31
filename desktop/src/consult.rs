@@ -44,6 +44,9 @@ pub struct Consult {
     /// Every model there is; null until the page asked for them.
     all: V,
     finding: bool,
+    /// The model whose provider is being chosen, and who offers it; null until they are known.
+    pub routing: Option<String>,
+    pub offers: V,
     /// The page of a sign-in that is to open in the browser.
     pub visit: Option<String>,
     pub workflow: String,
@@ -111,9 +114,22 @@ impl Consult {
         }
         let fits = |m: &&V| {
             let name = format!("{} {}", text(&m["name"]), text(&m["id"])).to_lowercase();
-            words.iter().all(|w| name.contains(w)) && self.model(text(&m["id"])).is_null()
+            words.iter().all(|w| name.contains(w)) && !on_plan(text(&m["id"])) && self.model(text(&m["id"])).is_null()
         };
         list(&self.all).iter().filter(fits).take(FOUND_MAX).collect()
+    }
+
+    /// The models of the user's ChatGPT plan, each with whether it is on the list.
+    pub fn plan_models(&self) -> Vec<(&V, bool)> {
+        let picked = list(&self.view["models"]).iter().filter(|m| on_plan(text(&m["id"])));
+        let known = list(&self.all).iter().filter(|m| on_plan(text(&m["id"])));
+        let gone = picked.filter(|m| !list(&self.all).iter().any(|k| k["id"] == m["id"]));
+        known.chain(gone).map(|m| (m, !self.model(text(&m["id"])).is_null())).collect()
+    }
+
+    /// The list of all models is still on its way.
+    pub fn loading(&self) -> bool {
+        self.finding
     }
 
     fn took(&mut self, answer: Result<V, String>) -> bool {
@@ -246,6 +262,30 @@ impl State {
                 s.fields.insert(FIND, String::new());
             }
         });
+    }
+    /// Show who offers a model, or hide it again.
+    pub fn route_consult_model(&mut self, id: &str) {
+        let c = &mut self.consult;
+        c.offers = V::Null;
+        if c.routing.as_deref() == Some(id) {
+            c.routing = None;
+            return;
+        }
+        c.routing = Some(id.to_owned());
+        c.problem.clear();
+        let of = id.to_owned();
+        self.request("agent:request", json!(["POST", format!("{ROUTE}/providers"), {"model": id}]), move |s, r| {
+            if s.consult.routing.as_ref() == Some(&of) {
+                match r {
+                    Ok(v) => s.consult.offers = v,
+                    Err(e) => (s.consult.problem, s.consult.offers) = (e, json!([])),
+                }
+            }
+        });
+    }
+    /// `automatic`, `cheapest`, `fastest`, or `{"only": tag}`.
+    pub fn choose_consult_provider(&mut self, id: &str, via: V) {
+        self.change_consult("/via", json!({"model": id, "via": via}), |_| {});
     }
     pub fn save_consult_limits(&mut self) {
         let read = |s: &State, key| s.field(key).trim().trim_start_matches('$').replace(',', ".").parse::<f64>().ok();
@@ -523,6 +563,23 @@ mod tests {
     }
 
     #[test]
+    fn the_providers_of_one_model_show_and_one_is_chosen() {
+        let mut s = State::default();
+        s.route_consult_model("a");
+        let first = s.outbox.pop().unwrap()["id"].clone();
+        s.route_consult_model("b");
+        let offers = json!([{"tag": "p"}]);
+        s.receive(json!({"id": first, "reply": {"ok": true, "value": offers}}));
+        assert!(s.consult.offers.is_null(), "those of another model are not shown");
+        answer(&mut s, &offers);
+        assert_eq!(s.consult.offers, offers);
+        s.choose_consult_provider("b", json!({"only": "p"}));
+        assert_eq!(s.outbox.pop().unwrap()["args"][2], json!({"model": "b", "via": {"only": "p"}}));
+        s.route_consult_model("b");
+        assert!(s.consult.routing.is_none() && s.outbox.is_empty());
+    }
+
+    #[test]
     fn a_sign_in_opens_one_page_and_brings_its_models() {
         let mut s = State::default();
         s.page = Page::Addons;
@@ -537,6 +594,11 @@ mod tests {
         answer(&mut s, &v);
         assert!(s.consult.visit.is_none() && s.consult.connected() && !s.consult.ready());
         assert_eq!(s.outbox.pop().unwrap()["args"][1], "/a/v1/consult/models");
+        let all = json!([{"id": "chatgpt:big"}, {"id": "openrouter:x"}]);
+        s.consult.all = all;
+        s.consult.view["models"] = json!([{"id": "chatgpt:old"}]);
+        let on: Vec<_> = s.consult.plan_models().into_iter().map(|(m, on)| (text(&m["id"]).to_owned(), on)).collect();
+        assert_eq!(on, [("chatgpt:big".into(), false), ("chatgpt:old".into(), true)]);
         assert!(on_plan("chatgpt:big") && !on_plan("openrouter:openai/big"));
     }
 }

@@ -48,7 +48,7 @@ mod tests {
     use super::*;
 
     fn model(name: &str, read: f64, write: f64, context: u64) -> Model {
-        Model { id: name.into(), name: name.into(), context, read: read / 1e6, write: write / 1e6 }
+        Model { id: name.into(), name: name.into(), context, read: read / 1e6, write: write / 1e6, through: None }
     }
 
     #[test]

@@ -14,6 +14,9 @@ pub struct Model {
     /// Dollars for a token read and a token written.
     pub read: f64,
     pub write: f64,
+    /// The provider that runs it, when the user picked one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through: Option<String>,
 }
 
 /// A connection's name before the id of a model.
@@ -38,6 +41,7 @@ pub fn openrouter(answer: &Value) -> Vec<Model> {
                 context: m["context_length"].as_u64().unwrap_or(0),
                 read,
                 write,
+                through: None,
             })
         })
         .collect()

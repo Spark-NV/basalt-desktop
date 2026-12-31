@@ -5,6 +5,8 @@ use futures_util::StreamExt;
 use reqwest::{Client, Response};
 use serde_json::{json, Value};
 
+use crate::providers::Via;
+
 /// A model that sends nothing for this long is given up. Thinking sends signs of life.
 const SILENT: Duration = Duration::from_secs(300);
 const ERROR_MAX: usize = 300;
@@ -22,6 +24,8 @@ pub struct Ask<'a> {
     pub write: u64,
     /// Only providers that neither keep the text nor train on it.
     pub private: bool,
+    /// Who is to run the model, on OpenRouter.
+    pub via: Via,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -54,7 +58,7 @@ fn refused(status: u16, body: &str) -> String {
     let why = match status {
         401 => "OpenRouter does not accept the key. Enter it again on the Add-ons page.".into(),
         402 => format!("There is not enough credit on OpenRouter for this. {said}"),
-        404 => format!("OpenRouter has no provider for this model that fits your privacy setting. {said}"),
+        404 => format!("OpenRouter has no provider for this model that fits your choices on the Add-ons page. {said}"),
         429 => format!("The model is busy. {said}"),
         _ => format!("OpenRouter answered with an error ({status}). {said}"),
     };
@@ -100,8 +104,9 @@ pub async fn openrouter(
     let mut messages = vec![json!({"role": "system", "content": ask.role})];
     messages.extend(ask.messages.iter().cloned());
     let mut body = json!({"model": ask.model, "messages": messages, "stream": true, "max_tokens": ask.write});
-    if ask.private {
-        body["provider"] = json!({"data_collection": "deny"});
+    let wish = ask.via.wish(ask.private);
+    if !wish.is_null() {
+        body["provider"] = wish;
     }
     let sent = http.post(format!("{base}/chat/completions")).bearer_auth(key).json(&body).send().await;
     let answer = sent.map_err(|e| unreachable(&e))?;
@@ -150,6 +155,20 @@ pub async fn openrouter_models(http: &Client, base: &str) -> Result<Value, Strin
     answer.json().await.map_err(|_| "OpenRouter's list of models could not be read.".into())
 }
 
+/// Who offers a model. The list is public, but how fast each one is is only told to those with a key.
+pub async fn openrouter_providers(http: &Client, base: &str, key: &str, model: &str) -> Result<Value, String> {
+    let ask = || http.get(format!("{base}/models/{model}/endpoints")).timeout(Duration::from_secs(30));
+    let failed = |e: reqwest::Error| format!("OpenRouter's list of providers: {}", unreachable(&e));
+    let mut answer = ask().bearer_auth(key).send().await.map_err(failed)?;
+    if matches!(answer.status().as_u16(), 401 | 403) {
+        answer = ask().send().await.map_err(failed)?;
+    }
+    match answer.status().as_u16() {
+        200 => answer.json().await.map_err(|_| "OpenRouter's list of providers could not be read.".into()),
+        status => Err(refused(status, &answer.text().await.unwrap_or_default())),
+    }
+}
+
 /// Whether OpenRouter takes the key.
 pub async fn openrouter_key(http: &Client, base: &str, key: &str) -> Result<(), String> {
     let sent = http.get(format!("{base}/key")).bearer_auth(key).timeout(Duration::from_secs(30)).send().await;
@@ -187,7 +206,8 @@ mod tests {
         });
         let base = serve(Router::new().route("/chat/completions", chat)).await;
         let messages = [json!({"role": "user", "content": "why"})];
-        let ask = Ask { model: "a/b", role: "You review.", messages: &messages, write: 50, private };
+        let ask =
+            Ask { model: "a/b", role: "You review.", messages: &messages, write: 50, private, via: Via::Automatic };
         let r = openrouter(&client(), &base, "secret-key", &ask, |_| {}).await;
         let sent = seen.lock().unwrap().clone();
         (r, sent)

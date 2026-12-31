@@ -60,6 +60,30 @@ fn the_page_takes_a_key_and_then_models_and_limits(cx: &mut TestAppContext) {
         assert_eq!(ui.s.outbox.pop().unwrap()["args"][2], json!({"model": "a", "on": false}));
         ui.s.consult.busy = false;
     });
+    press(cx, "consult-via-b");
+    change(&ui, cx, |ui| {
+        assert_eq!(ui.s.outbox.pop().unwrap()["args"][1], "/a/v1/consult/providers");
+        let of = |i: u32| json!({"tag": format!("p{i}"), "name": "P", "read": 0.000001, "write": 0.000002, "up": true});
+        ui.s.consult.offers = (0..70).map(of).collect();
+    });
+    assert!(cx.debug_bounds("consult-offers").unwrap().size.height <= px(260.), "a long list scrolls");
+    press(cx, "consult-by-fastest");
+    change(&ui, cx, |ui| {
+        assert_eq!(ui.s.outbox.pop().unwrap()["args"][2], json!({"model": "b", "via": "fastest"}));
+        ui.s.consult.busy = false;
+    });
+    press(cx, "consult-by-p1");
+    change(&ui, cx, |ui| {
+        assert_eq!(ui.s.outbox.pop().unwrap()["args"][2], json!({"model": "b", "via": {"only": "p1"}}));
+        ui.s.consult.busy = false;
+        ui.s.consult.view["chatgpt"] = json!({"on": true});
+        ui.s.consult.view["models"] = json!([{"id": "chatgpt:big", "name": "ChatGPT: Big"}]);
+    });
+    press(cx, "consult-plan-chatgpt:big");
+    change(&ui, cx, |ui| {
+        assert_eq!(ui.s.outbox.pop().unwrap()["args"][2], json!({"model": "chatgpt:big", "on": false}));
+        ui.s.consult.busy = false;
+    });
     press(cx, "consult-private");
     change(&ui, cx, |ui| assert_eq!(ui.s.outbox.pop().unwrap()["args"][2], json!({"private": false})));
 }

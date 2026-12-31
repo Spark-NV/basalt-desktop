@@ -1,6 +1,7 @@
 //! Consult on the Add-ons page, and the cards that ask before anything is sent.
 use super::{
     addons_view::{DIM, press, wrapped},
+    consult_popup::choice,
     mcp_view::{AMBER, mono, small},
     pages::{card_rows, line_card, line_name, line_text, section_title},
     shell::*,
@@ -34,6 +35,35 @@ fn price(m: &V) -> String {
         _ => "Its price is not known now".into(),
     }
 }
+/// The ways to leave the choice of a provider to OpenRouter.
+const WAYS: [(&str, &str, &str); 3] = [
+    (
+        "automatic",
+        "Automatic",
+        "OpenRouter weighs price, speed and failures, and takes another provider when one fails.",
+    ),
+    ("cheapest", "Cheapest", "The lowest price first, and the next one when it fails."),
+    ("fastest", "Fastest", "The one that writes fastest now. The price shown is that of the dearest it can be."),
+];
+/// Who runs a model.
+fn runs(m: &V) -> String {
+    match m["through"].as_str() {
+        Some(name) => format!("Only {name}"),
+        None => WAYS.iter().find(|w| m["via"] == w.0).map_or("Automatic", |w| w.1).into(),
+    }
+}
+/// What there is to know about a provider, in one line.
+fn offer(p: &V) -> String {
+    let million = |k: &str| p[k].as_f64().unwrap_or_default() * 1e6;
+    let mut out = vec![];
+    if p["up"] == false {
+        out.push("not answering now".into());
+    }
+    out.extend(p["speed"].as_f64().map(|s| format!("{s:.0} tokens/s")));
+    out.extend(p["precision"].as_str().map(str::to_owned));
+    out.push(format!("${:.2} / ${:.2}", million("read"), million("write")));
+    out.join(" · ")
+}
 fn boxed(field: Entity<Input>) -> Div {
     row().flex_1().min_w_0().px(px(10.)).py(px(5.)).rounded(px(7.)).bg(rgb(HOVER)).child(field)
 }
@@ -63,12 +93,8 @@ impl Desktop {
             return out;
         }
         let mut rows = vec![self.chatgpt_row(cx), self.openrouter_row(cx)];
-        rows.extend(list(&c.view["models"]).iter().map(|m| {
-            let id = text(&m["id"]).to_owned();
-            let words = line_text(text(&m["name"]).to_owned(), price(m));
-            let remove = move |s: &mut State| s.pick_consult_model(&id, false);
-            line_card().child(words).child(small(cx, format!("consult-drop-{}", text(&m["id"])), "Remove", remove))
-        }));
+        let paid = list(&c.view["models"]).iter().filter(|m| !on_plan(text(&m["id"])));
+        rows.extend(paid.map(|m| self.consult_model(m, cx)));
         if c.connected() {
             rows.push(self.consult_search(cx));
         }
@@ -77,6 +103,56 @@ impl Desktop {
             out = out.child(self.consult_limits_card(cx)).child(self.consult_roles(cx));
         }
         out
+    }
+
+    /// One model of OpenRouter that is on the list, and who runs it.
+    fn consult_model(&self, m: &V, cx: &Cx) -> Div {
+        let id = text(&m["id"]).to_owned();
+        let open = self.s.consult.routing.as_deref() == Some(id.as_str());
+        let words = line_text(text(&m["name"]).to_owned(), format!("{} · {}", runs(m), price(m)));
+        let (of, drop) = (id.clone(), id.clone());
+        let word = if open { "Done" } else { "Provider" };
+        let route = small(cx, format!("consult-via-{id}"), word, move |s| s.route_consult_model(&of));
+        let remove = small(cx, format!("consult-drop-{id}"), "Remove", move |s| s.pick_consult_model(&drop, false));
+        let line = row().w_full().gap(px(12.)).child(words).child(route).child(remove);
+        let body = col().flex_1().min_w_0().gap(px(10.)).child(line);
+        line_card().child(body.when(open, |d| d.child(self.consult_providers(&id, &m["via"], cx))))
+    }
+
+    fn consult_providers(&self, id: &str, via: &V, cx: &Cx) -> Div {
+        let c = &self.s.consult;
+        let pick = |name: String, face: Div, way: V| {
+            let of = id.to_owned();
+            press(cx, format!("consult-by-{name}"), face, move |s| s.choose_consult_provider(&of, way.clone()))
+        };
+        let ways = WAYS.map(|(way, name, _)| pick(way.into(), choice(name, *via == way), json!(way)));
+        let about = WAYS
+            .iter()
+            .find(|w| *via == w.0)
+            .map_or("Only the provider you picked. When it is down, the model gives no answer.", |w| w.2);
+        let out = col().w_full().gap(px(8.)).child(row().flex_wrap().gap(px(6.)).children(ways));
+        let out = out.child(wrapped(about, DIM));
+        if c.offers.is_null() {
+            return out.child(wrapped("Looking up its providers…", SOFT));
+        }
+        let offers = list(&c.offers).iter().map(|p| {
+            let tag = text(&p["tag"]);
+            let on = via["only"] == tag;
+            let name = label(text(&p["name"]).to_owned(), 14., if on { FG } else { SOFT });
+            let name = row().flex_1().min_w_0().gap(px(8.)).child(name.min_w_0().truncate());
+            let name = name.when(on, |d| d.child(icon("check").size(px(12.)).flex_none().text_color(rgb(ACCENT))));
+            let face = row().w_full().h(px(32.)).px(px(10.)).gap(px(12.)).rounded(px(7.));
+            let face = face.hover(|d| d.bg(rgb(HOVER))).child(name);
+            let face = face.child(label(offer(p), 13., DIM).flex_none());
+            pick(tag.to_owned(), face, json!({"only": tag})).flex_none()
+        });
+        let offers = scroll("consult-offers").flex_initial().max_h(px(260.)).children(offers);
+        out.child(col().w_full().child(offers).measure("consult-offers", cx)).child(wrapped(
+            "The cheapest comes first, with its price in and out for a million tokens. A number such as fp8 or int4 \
+             says how far it compresses the model: a lower one can answer a little worse. While Private providers \
+             only is on, one that keeps what is sent gives no answer.",
+            DIM,
+        ))
     }
 
     fn openrouter_row(&self, cx: &Cx) -> Div {
@@ -122,7 +198,29 @@ impl Desktop {
             ("Ask OpenAI's models on your own Plus or Pro plan, without a key.".into(), buttons)
         };
         let words = col().flex_1().min_w_0().child(line_name("ChatGPT")).child(wrapped(about, DIM));
-        line_card().child(words).child(buttons)
+        let line = row().w_full().gap(px(12.)).child(words).child(buttons);
+        let on = account["on"] == true && !c.signing();
+        let body = col().flex_1().min_w_0().gap(px(10.)).child(line);
+        line_card().child(body.when(on, |d| d.child(self.plan_models(cx))))
+    }
+
+    /// The models of the plan, to be ticked.
+    fn plan_models(&self, cx: &Cx) -> Div {
+        let c = &self.s.consult;
+        let models = c.plan_models();
+        if models.is_empty() {
+            let words =
+                if c.loading() { "Looking up its models…" } else { "ChatGPT names no models for this account." };
+            return wrapped(words, SOFT);
+        }
+        let models = models.into_iter().map(|(m, on)| {
+            let id = text(&m["id"]).to_owned();
+            let name = text(&m["name"]);
+            let face = choice(name.strip_prefix("ChatGPT: ").unwrap_or(name).to_owned(), on);
+            press(cx, format!("consult-plan-{id}"), face, move |s| s.pick_consult_model(&id, !on))
+        });
+        let hint = wrapped("Press the models you want to ask. The framed ones are on your list.", SOFT);
+        col().w_full().gap(px(8.)).child(hint).child(row().flex_wrap().gap(px(6.)).children(models))
     }
 
     fn consult_search(&self, cx: &Cx) -> Div {
@@ -224,7 +322,8 @@ fn sending_body(p: &V) -> Div {
     let who = list(&p["who"]).iter().map(|w| {
         let role = text(&w["role"]).to_lowercase();
         let cost = if w["plan"] == true { "on your plan".into() } else { about(amount(&w["about"])) };
-        let line = format!("{} as {role}, {cost}", text(&w["name"]));
+        let through = w["through"].as_str().map_or_else(String::new, |p| format!(", run by {p}"));
+        let line = format!("{} as {role}{through}, {cost}", text(&w["name"]));
         wrapped(line, SOFT)
     });
     let cost = if amount(&p["most"]) > 0. {

@@ -11,6 +11,7 @@ use crate::compact::{
     boundary, chars_of, kept_question, last_marker, plan, summarize, used_now, used_tokens, Head, Plan, Summary,
     CHARS_PER_TOKEN,
 };
+use crate::model::request;
 use crate::runloop::Ctx;
 use crate::size;
 use crate::turns::Turns;
@@ -26,9 +27,12 @@ const TRY_AGAIN: f64 = 0.03;
 /// A result is never cut below this many bytes to make room.
 const SHORTEST_RESULT: usize = 500;
 
+pub const TOO_SHORT: &str = "There is not enough in this chat to compact yet.";
+
 /// The room one run has in its context, and what was tried to make some.
 pub struct Room {
-    /// The context in tokens: as the app knows it, then as the engine says when it refuses a request.
+    /// The context in tokens: as the app knows it (0 when the question was sent before the model was loaded), then as
+    /// the Manager or the engine says.
     pub context: u64,
     /// The tokens the chat held when a summary failed in this run.
     failed: Option<u64>,
@@ -44,6 +48,7 @@ impl Room {
     /// Before a round: cut the files of a new question to size. When the context is filling up, shorten the results of earlier questions, and when it is nearly
     /// full, summarize the older turns. Answers whether a summary was added.
     pub async fn make(&mut self, ctx: &Arc<Ctx>, turns: &Arc<Turns>, head: Head<'_>) -> bool {
+        self.learn(ctx).await;
         if head.agent.is_some_and(Agent::reads) {
             attached::fit_new(&ctx.app, turns, self.context);
         }
@@ -59,6 +64,29 @@ impl Room {
         match turns.read(|t| plan(t, self.context, head.chars())) {
             Some(plan) => self.summarize(ctx, turns, head, plan, true).await,
             None => false,
+        }
+    }
+
+    async fn learn(&mut self, ctx: &Arc<Ctx>) {
+        if self.context == 0 {
+            let state = request(&ctx.app.clients, &ctx.model.ep, reqwest::Method::GET, "/m/v1/state", None);
+            self.context = state.await.map_or(0, |s| s["engine"]["max_context"].as_u64().unwrap_or(0));
+        }
+    }
+
+    /// The user asked for a summary now, however full the context is. What stays word for word is measured against what
+    /// the chat holds, so a half empty context gets shorter too.
+    pub async fn now(&mut self, ctx: &Arc<Ctx>, turns: &Arc<Turns>, head: Head<'_>) -> Result<(), &'static str> {
+        self.learn(ctx).await;
+        if self.context == 0 {
+            return Err("The model is not ready. Start it, then compact again.");
+        }
+        let held = turns.read(|t| used_now(t, head.chars())).min(self.context);
+        let plan = turns.read(|t| boundary(t, held)).ok_or(TOO_SHORT)?;
+        match summarize(ctx, turns, head, plan, self.context, true).await {
+            Summary::Added => Ok(()),
+            _ if ctx.cancel.is_cancelled() => Err("Compacting was stopped. The chat is as it was."),
+            _ => Err("The model gave no usable summary. The chat is as it was."),
         }
     }
 
@@ -216,6 +244,14 @@ fn cut_to_fit(app: &App, turns: &Arc<Turns>, all: usize, room: usize, reads: boo
 mod tests {
     use super::*;
     use crate::loop_tests::rig;
+
+    #[tokio::test]
+    async fn a_context_the_app_did_not_know_is_asked_of_the_manager() {
+        let r = rig(vec![]).await;
+        let mut room = Room::new(0);
+        room.make(&r.ctx, &r.turns, Head { agent: None, state: None }).await;
+        assert_eq!(room.context, 131_072);
+    }
 
     #[tokio::test]
     async fn a_failed_summary_is_tried_again_once_the_chat_has_grown() {

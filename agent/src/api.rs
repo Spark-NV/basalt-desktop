@@ -97,6 +97,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/a/v1/chats/{id}/jobs", post(act_on_job))
         .route("/a/v1/chats/{id}/output/{name}", get(output))
         .route("/a/v1/chats/{id}/answer_now", post(answer_now))
+        .route("/a/v1/chats/{id}/compact", post(crate::compact_now::compact_now))
         .route("/a/v1/chats/{id}/decide", post(decide))
         .route("/a/v1/chats/{id}/title", post(title))
         .route("/a/v1/settings", get(settings).patch(change_settings))
@@ -123,7 +124,7 @@ async fn change_settings(State(app): S, Json(b): Json<Value>) -> R {
 
 async fn hello() -> Json<Value> {
     Json(
-        json!({"product": "basalt-agent", "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "compact_at": crate::room::SHORTEN_AT, "summarize_at": crate::compact::SUMMARIZE_AT}),
+        json!({"product": "basalt-agent", "version": env!("CARGO_PKG_VERSION"), "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "compact_at": crate::room::SHORTEN_AT, "summarize_at": crate::compact::SUMMARIZE_AT, "summarize_max": crate::compact::SUMMARIZE_MAX}),
     )
 }
 
@@ -213,7 +214,7 @@ fn register(app: &App, id: String, rec: Record, ephemeral: bool) -> Arc<Sess> {
 }
 
 /// The conversation `id`: the open one, else the saved one, with what a reply left open when the agent died settled.
-fn session(app: &App, id: &str) -> Result<Arc<Sess>, Bad> {
+pub fn session(app: &App, id: &str) -> Result<Arc<Sess>, Bad> {
     let _guard = app.chat_io.lock().unwrap();
     if let Some(s) = app.session(id) {
         return Ok(s);
@@ -339,7 +340,7 @@ async fn remove(State(app): S, Path(id): Path<String>) -> R {
 }
 
 #[derive(Deserialize)]
-struct Send {
+pub struct Send {
     #[serde(default)]
     text: String,
     #[serde(default)]
@@ -517,6 +518,32 @@ fn question(app: &App, s: &Sess, b: &Send, skill: Value) -> Result<Waiting, Bad>
     Ok(q)
 }
 
+/// Who answers a request, with the prompt, the tools and the model it names.
+pub fn who(app: &Arc<App>, s: &Sess, b: &Send) -> Result<(Arc<Ctx>, Option<Agent>), Bad> {
+    let salty = b.agent == "salty";
+    let settings = app.settings.get();
+    // Salty answers with the server's model too, through the same endpoint as the chat, with his own prompt and tools
+    let ep = b.endpoint.clone().ok_or_else(|| "no machine to ask: pair one first".to_string())?;
+    let saved = s.folder.lock().unwrap().clone();
+    let folder = if b.agent == "work" { projects::work_folder(app, &saved)? } else { None };
+    let agent: Option<Agent> = match (b.agent.as_str(), folder) {
+        ("salty", _) => Some(agents::salty()),
+        ("work", Some(f)) => Some(agents::work(&f, &app.name, b.vision, &settings)),
+        ("none", _) => agents::talk(&settings),
+        _ => None,
+    };
+    let agent = if salty { agent } else { crate::addons::equip(app, agent, projects::path(&saved), b.vision) };
+    let model = Model {
+        ep,
+        name: b.model.clone(),
+        think: if salty { None } else { b.think.clone() },
+        template: b.template.clone().filter(|_| !salty),
+        max_context: b.max_context,
+        tz_min: b.tz_min,
+    };
+    Ok((Ctx::new(app.clone(), model, settings), agent))
+}
+
 /// Start a reply to what waits, `new` last or first of it (and in the place of turn `from` and everything after it when
 /// it says so), or to what the chat ends with (a tool's result, a notice). Every run of a chat starts here. A refusal
 /// changes nothing.
@@ -532,18 +559,7 @@ fn reply(
         return Err(Bad(StatusCode::CONFLICT, "a question waits for your answer in this chat".into()));
     }
     let salty = b.agent == "salty";
-    let settings = app.settings.get();
-    // Salty answers with the server's model too, through the same endpoint as the chat, with his own prompt and tools
-    let ep = b.endpoint.ok_or_else(|| "no machine to ask: pair one first".to_string())?;
-    let saved = s.folder.lock().unwrap().clone();
-    let folder = if b.agent == "work" { projects::work_folder(app, &saved)? } else { None };
-    let agent: Option<Agent> = match (b.agent.as_str(), folder) {
-        ("salty", _) => Some(agents::salty()),
-        ("work", Some(f)) => Some(agents::work(&f, &app.name, b.vision, &settings)),
-        ("none", _) => agents::talk(&settings),
-        _ => None,
-    };
-    let agent = if salty { agent } else { crate::addons::equip(app, agent, projects::path(&saved), b.vision) };
+    let (ctx, agent) = who(app, s, &b)?;
     if let Some(n) = b.from {
         s.turns.truncate(n);
         if !s.turns.queued(Queue::is_empty) {
@@ -559,15 +575,6 @@ fn reply(
         // what waited was taken back meanwhile
         return Ok(());
     }
-    let model = Model {
-        ep: ep.clone(),
-        name: b.model.clone(),
-        think: if salty { None } else { b.think },
-        template: b.template.filter(|_| !salty),
-        max_context: b.max_context,
-        tz_min: b.tz_min,
-    };
-    let ctx = Ctx::new(app.clone(), model, settings);
     s.turns.status(true, false, || *s.running.lock().unwrap() = Some(ctx.clone()));
     if !salty {
         app.set_mode(s, mode);
@@ -615,7 +622,7 @@ fn reply(
             keeper = Keeper::start(&a, &s2);
         }
         if answered {
-            tokio::spawn(async move { name_chat(&a, &s2, &ep, &b.model).await });
+            tokio::spawn(async move { name_chat(&a, &s2, &ctx.model.ep, &b.model).await });
         }
     });
     Ok(())
@@ -677,7 +684,7 @@ fn refused(why: String) -> Bad {
     Bad(if gone { StatusCode::CONFLICT } else { StatusCode::BAD_REQUEST }, why)
 }
 
-fn view_head(app: &App, s: &Sess) -> Value {
+pub fn view_head(app: &App, s: &Sess) -> Value {
     let mut v = view(app, s);
     v.as_object_mut().map(|o| o.remove("turns"));
     v

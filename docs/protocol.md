@@ -137,6 +137,7 @@ carries `Authorization: Bearer <token>`.
 | POST /a/v1/chats/{id}/jobs | `{id or call, action: stop/background}` | stops a command, or lets the reply go on without the one it waits for. `id` names a command in the background, `call` the tool call that started one |
 | GET /a/v1/chats/{id}/output/{name}?last= | | what a command printed, from its file: `{text, size, path}`; with `last`, only that many bytes of the end, from a whole line on |
 | POST /a/v1/chats/{id}/answer_now | | ends the running reply's thinking (the engine's `POST /v1/answer_now`, by the request id the agent sent) |
+| POST /a/v1/chats/{id}/compact | a send's body without `text` | "Compact now": stops the reply that runs and has the model summarize the older turns, however full the context is. Answers when the summary is in the chat; 409 with the reason when there is none. The chat then waits for the next message |
 | POST /a/v1/chats/{id}/decide | `{id, approve, prefix?, reason?}` | answers a held edit or command; `prefix` allows commands that start with it in the folder from now on, `reason` goes to the model with a denial |
 | POST /a/v1/chats/{id}/title | `{endpoint, model}` | names an old chat |
 | GET /a/v1/folders, POST | `{path}` | the projects: folders on this computer, each `{id, path, name, allow[]}`, the newest first; using one does not move it. Every saved chat's folder is among them. POST opens a folder: a new one goes on top, a known one is answered as it is |

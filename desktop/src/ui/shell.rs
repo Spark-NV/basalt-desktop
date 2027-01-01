@@ -331,6 +331,7 @@ pub(super) fn is_menu(mode: &str) -> bool {
             | "chat-options"
             | "project-options"
             | "project-menu"
+            | "context"
             | "engine-model-menu"
             | "select-menu"
     )

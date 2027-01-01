@@ -173,7 +173,7 @@ impl Desktop {
                     models.iter().find(|m| m.id == s.chat_model()).map_or("Pick a model", |m| m.name.as_str())
                 });
                 let name = model.map_or(0., |name| text_width(cx, name, 13.));
-                let ring = if usage.is_some() { 69. } else { 0. };
+                let ring = if usage.is_some() { 73. } else { 0. };
                 // Send, or Stop and Send side by side while a reply runs and there is something to send
                 let submit = if ready && c.streaming { 72. } else { 32. };
                 let room = width.min(760.) - 2. * 28. - 26. - submit - 8. - ring - 44. - 20. - name.min(120.);
@@ -213,7 +213,7 @@ impl Desktop {
                 let right = row()
                     .gap(px(8.))
                     .when(model.is_some(), |d| d.flex_1().min_w_0().justify_end())
-                    .when_some(usage, |d, usage| d.child(context_ring(usage, false)))
+                    .when_some(usage, |d, usage| d.child(self.context_menu(usage, cx)))
                     .when_some(model, |d, model| {
                         let cut = (brief || name > MODEL_NAME).then(|| model.to_owned());
                         d.child(self.composer_menu("model", composer_trigger("", model), cut, cx).min_w_0())
@@ -236,6 +236,9 @@ impl Desktop {
                                 13.,
                                 0xd9a35a,
                             ))
+                        })
+                        .when(c.compacting, |d| {
+                            d.child(label("Compacting this chat. The model is writing a summary…", 13., SOFT))
                         })
                         .when(c.reading_files > 0, |d| {
                             d.child(label(format!("Reading {} remaining…", c.reading_files), 13., SOFT))
@@ -500,22 +503,48 @@ impl Desktop {
     }
 }
 
-struct ContextTip(Usage);
-impl Render for ContextTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        col()
-            .w(px(285.))
-            .gap(px(5.))
-            .rounded_md()
-            .p(px(12.))
-            .bg(rgb(CARD))
-            .border_1()
-            .border_color(rgb(LINE))
-            .child(label(self.0.description(), 14., FG))
-            .child(label(self.0.detail(), 13., SOFT))
+impl Desktop {
+    /// How full the context is; a click tells more and offers to compact the chat.
+    fn context_menu(&self, usage: Usage, cx: &Cx) -> Div {
+        let open = self.s.modal.as_deref() == Some("context");
+        let trigger = overlays::menu_trigger(
+            cx,
+            "context",
+            context_ring(usage).debug_selector(|| "menu-context".into()),
+            open,
+            |s| {
+                s.modal = Some("context".to_owned());
+            },
+        );
+        div()
+            .relative()
+            .flex_none()
+            .child(trigger.when(!open, |d| d.tooltip(move |_, cx| cx.new(|_| Tip(usage.description().into())).into())))
+            .when(open, |d| {
+                let c = &self.s.chat;
+                let about = if c.compacting {
+                    "The model is writing the summary now."
+                } else {
+                    "Compact now stops the model and has it summarize the older messages. They stay here to read."
+                };
+                let button = compact_button("Compact now", true).measure("compact-now", cx);
+                let content = col()
+                    .gap(px(8.))
+                    .p(px(8.))
+                    .child(label(usage.description(), 14., FG))
+                    .child(label(usage.detail(), 13., SOFT))
+                    .child(label(about, 13., SOFT))
+                    .child(row().justify_end().child(if c.compacting || c.id.is_empty() {
+                        button.opacity(0.5).into_any_element()
+                    } else {
+                        action(cx, "compact-now", button, State::compact_now).into_any_element()
+                    }));
+                let card = overlays::popover(content, cx).w_full().measure("context-menu", cx);
+                d.child(deferred(div().absolute().bottom(px(40.)).right_0().w(px(300.)).child(card)))
+            })
     }
 }
-fn context_ring(usage: Usage, salty: bool) -> impl IntoElement {
+fn context_ring(usage: Usage) -> Div {
     let fraction = usage.fraction();
     let color = if fraction > 0.8 { 0xd9a35a } else { SOFT };
     let ring = canvas(
@@ -538,12 +567,14 @@ fn context_ring(usage: Usage, salty: bool) -> impl IntoElement {
     .size(px(16.))
     .flex_none();
     row()
-        .id(if salty { "salty-context" } else { "chat-context" })
+        .h(px(32.))
         .gap(px(4.))
-        .mr(px(8.))
+        .px(px(4.))
+        .mr(px(4.))
+        .rounded(px(8.))
+        .hover(|d| d.bg(rgb(0x1e1f23)))
         .child(ring)
         .child(label(format!("{:.0}%", (fraction * 100.).round()), 12., color))
-        .tooltip(move |_, cx| cx.new(|_| ContextTip(usage)).into())
 }
 
 #[cfg(test)]

@@ -37,6 +37,8 @@ pub struct Conversation {
     /// The number of the last Agent event this conversation holds (the Agent numbers each chat's events).
     pub seq: u64,
     pub answering: bool,
+    /// The user had the chat compacted, and the summary is being written.
+    pub compacting: bool,
     pub opened_files: std::collections::HashSet<String>,
     /// The user chose what the panel shows: until the next message, a file the reply edits does not take its place.
     pub panel_chosen: bool,

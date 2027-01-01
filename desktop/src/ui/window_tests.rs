@@ -1328,6 +1328,41 @@ fn context_indicators_use_each_conversations_token_count(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn the_context_ring_opens_a_popout_that_compacts_the_chat(cx: &mut TestAppContext) {
+    let (view, cx) = window(cx, Page::Chat);
+    cx.update(|w, app| {
+        view.update(app, |ui, cx| {
+            ui.s.server = json!({"state":"running"});
+            ui.s.frame = json!({"engine":{"max_context":1000},"models":[{"id":"demo","status":{"value":"loaded"}}]});
+            ui.s.cache.insert("/a/v1/hello".into(), json!({"summarize_at":0.8}));
+            ui.s.chat.id = "c".into();
+            ui.s.chat.streaming = true;
+            ui.s.chat.turns =
+                vec![json!({"role":"assistant","content":"reply","usage":{"prompt":300,"completion":100}})];
+            ui.sync(w, cx)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|_, app| view.update(app, |ui, _| ui.s.outbox.clear()));
+    for name in ["menu-context", "compact-now"] {
+        let at = cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}")).center();
+        cx.simulate_click(at, Default::default());
+        cx.run_until_parked();
+    }
+    assert!(cx.debug_bounds("context-menu").is_none(), "the popout closes");
+    cx.update(|_, app| {
+        view.update(app, |ui, _| {
+            assert!(ui.s.chat.compacting);
+            let sent = ui.s.outbox.iter().find(|r| r["args"][1] == "/a/v1/chats/c/compact").unwrap().clone();
+            assert_eq!((&sent["args"][2]["model"], &sent["args"][3]), (&json!("demo"), &json!(true)));
+            ui.s.receive(json!({"id":sent["id"],"reply":{"ok":false,"error":"Nothing to compact"}}));
+            assert!(!ui.s.chat.compacting);
+            assert_eq!(ui.s.error, "Nothing to compact");
+        })
+    })
+}
+
+#[gpui::test]
 fn git_dialog_validates_branch_and_escape_cancels_discard(cx: &mut TestAppContext) {
     let (view, cx) = window(cx, Page::Chat);
     cx.update(|w, app| {

@@ -1,3 +1,5 @@
+use serde_json::json;
+
 use crate::state::*;
 
 #[derive(Clone, Copy)]
@@ -44,10 +46,41 @@ impl Usage {
     }
 }
 impl State {
+    /// Stop the model and have it summarize the open chat now.
+    pub fn compact_now(&mut self) {
+        self.modal = None;
+        let c = &self.chat;
+        if c.compacting || c.id.is_empty() {
+            return;
+        }
+        let (model, talk) = (self.chat_model().to_owned(), c.talk);
+        if model.is_empty() {
+            self.error = "Start the engine first. The model itself writes the summary.".into();
+            return;
+        }
+        let (path, generation) = (format!("/a/v1/chats/{}/compact", encode(&c.id)), c.generation);
+        let mut body = json!({});
+        self.ask_of(false, talk, model, &mut body);
+        self.chat.compacting = true;
+        self.request("agent:request", json!(["POST", path, body, true]), move |s, r| {
+            if s.chat.generation == generation {
+                s.chat.compacting = false;
+            }
+            if let Err(error) = r {
+                s.error = error;
+            }
+        });
+    }
     pub fn context_usage(&self, salty: bool) -> Option<Usage> {
-        let turns = &self.conv(salty).turns;
+        let all = &self.conv(salty).turns;
+        // the model reads the last summary and what follows it
+        let turns = &all[all.iter().rposition(|t| t["role"] == "summary").unwrap_or(0)..];
         let context = self.frame["engine"]["max_context"].as_u64()?;
-        let summarize_at = self.data("/a/v1/hello")["summarize_at"].as_f64()?;
+        let hello = self.data("/a/v1/hello");
+        let mut summarize_at = hello["summarize_at"].as_f64()?;
+        if let Some(most) = hello["summarize_max"].as_u64() {
+            summarize_at = summarize_at.min(most as f64 / context as f64);
+        }
         if turns.is_empty() || context == 0 || summarize_at <= 0. || summarize_at > 1. {
             return None;
         }
@@ -72,7 +105,6 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     #[test]
     fn compact_tooltip_preserves_the_exact_ring_fraction() {
         let usage = Usage { used: 6_222, counted: true, context: 1_048_576, summarize_at: 0.85 };
@@ -112,5 +144,10 @@ mod tests {
         assert_eq!(s.context_usage(false).unwrap().fraction(), 0.5);
         s.chat.turns.push(json!({"usage":{"prompt":86,"completion":8}}));
         assert_eq!(s.context_usage(false).unwrap().fraction(), 1.);
+        s.chat.turns.push(json!({"role":"summary","content":"abcdefgh"}));
+        assert_eq!(s.context_usage(false).unwrap().used, 2, "what the engine counted before a summary no longer holds");
+        s.cache.insert("/a/v1/hello".into(), json!({"summarize_at":0.85,"summarize_max":800_000}));
+        s.frame = json!({"engine":{"max_context":1_048_576}});
+        assert!(s.context_usage(false).unwrap().detail().starts_with("Past 800k tokens (76%),"));
     }
 }

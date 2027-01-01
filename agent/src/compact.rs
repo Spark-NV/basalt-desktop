@@ -20,6 +20,8 @@ use crate::turns::Turns;
 /// Summarize when the context holds this share of the model's maximum. The tool-result shortening at 0.7 has had its
 /// chance by then, and 15% stays free for the summary request's own prompt, the next reply and the next tool result.
 pub const SUMMARIZE_AT: f64 = 0.85;
+/// However large the context is, summarize when it holds this many tokens.
+pub const SUMMARIZE_MAX: u64 = 800_000;
 /// The last questions kept word for word, with everything that followed them.
 const KEEP_QUESTIONS: usize = 2;
 /// When the last two questions with their replies take more than this share of the context, only the last is kept.
@@ -140,7 +142,8 @@ pub struct Plan {
 /// Where a summary would end, when the context is full enough: at the question that starts the kept turns. None when
 /// there is nothing worth summarizing, or a tool call is waiting for the user.
 pub fn plan(turns: &[Value], max_context: u64, overhead: usize) -> Option<Plan> {
-    if max_context == 0 || (used_now(turns, overhead) as f64) < SUMMARIZE_AT * max_context as f64 {
+    let full = (SUMMARIZE_AT * max_context as f64).min(SUMMARIZE_MAX as f64);
+    if max_context == 0 || (used_now(turns, overhead) as f64) < full {
         return None;
     }
     boundary(turns, max_context)
@@ -447,6 +450,8 @@ pub async fn summarize(
         marker["mid"] = json!(true);
     }
     turns.insert(plan.boundary, marker);
+    // what the engine counted for the kept turns held the chat before the summary
+    turns.each(|i, t| i > plan.boundary && t.as_object_mut().is_some_and(|t| t.remove("usage").is_some()));
     turns.flush();
     if let Err(e) = turns.checkpoint(&ctx.app) {
         eprintln!("basalt-agent: could not save the summary: {e}");
@@ -853,6 +858,17 @@ mod tests {
         assert_eq!(asks.len(), 2);
         assert!(asks[0]["messages"][0]["content"].as_str().unwrap().contains("at most 200 words"));
         assert!(asks[1]["messages"][0]["content"].as_str().unwrap().contains("at most 100 words"));
+    }
+
+    #[test]
+    fn a_very_large_context_is_summarized_at_a_fixed_size() {
+        let mut t = agentic(8, 799_000);
+        // enough text to be worth a summary of a context this large
+        t[2]["content"] = json!("z".repeat(100_000));
+        assert!(plan(&t, 1 << 20, 0).is_none());
+        let last = t.len() - 2;
+        t[last]["usage"]["prompt"] = json!(800_000);
+        assert!(plan(&t, 1 << 20, 0).is_some());
     }
 
     #[test]

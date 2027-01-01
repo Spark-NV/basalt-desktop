@@ -24,9 +24,10 @@ pub const SUMMARIZE_AT: f64 = 0.85;
 const KEEP_QUESTIONS: usize = 2;
 /// When the last two questions with their replies take more than this share of the context, only the last is kept.
 const KEEP_SHARE: f64 = 0.4;
-/// Tokens the summary may take: an eighth of the context, between 256 and 2048.
+/// Tokens the summary may take: an eighth of the context, between 256 and 2048, and in a large context a 64th of it,
+/// up to 8192, since more work has to be told.
 fn budget(max_context: u64) -> u64 {
-    (max_context / 8).clamp(256, 2048)
+    (max_context / 8).clamp(256, 2048).max((max_context / 64).min(8192))
 }
 /// A summary in the middle of a question keeps this many of its last rounds (a reply with its tool calls and their
 /// results), fewer when they take more than `ROUNDS_SHARE` of the context.
@@ -37,9 +38,9 @@ const ROUNDS_SHARE: f64 = 0.3;
 const TAIL_SHARE: f64 = 0.5;
 /// A token is about this many characters, for the turns the server has not counted yet.
 pub const CHARS_PER_TOKEN: f64 = 3.5;
-/// The summary request stops waiting after this long.
 /// The least a summary may take; with less room than that the whole chat is not asked.
 const MIN_ANSWER: u64 = 256;
+/// The summary request stops waiting after this long.
 const WAIT: Duration = Duration::from_secs(300);
 
 const INSTRUCTIONS: &str = "You compress the start of a long conversation between a user and an AI assistant that works \
@@ -255,10 +256,15 @@ fn transcript(previous: Option<&str>, turns: &[Value], room: u64) -> Option<Stri
     Some(format!("{head}{}", parts[drop..].join("\n\n")))
 }
 
-const TOO_LONG: &str = "the summary did not fit its length limit";
+/// What the model answered to a summary request.
+struct Answer {
+    text: String,
+    /// It ran into its length limit, so its end is missing.
+    cut: bool,
+}
 
-/// Send a summary request; the text of the answer, or why there is none.
-async fn post(ctx: &Arc<Ctx>, body: Value) -> Result<String, Fail> {
+/// Send a summary request; the answer, or why there is none.
+async fn post(ctx: &Arc<Ctx>, body: Value) -> Result<Answer, Fail> {
     let model = &ctx.model;
     let failed = |e: String| Fail::Error(e);
     let client = ctx.app.clients.get(&model.ep).map_err(failed)?;
@@ -272,31 +278,30 @@ async fn post(ctx: &Arc<Ctx>, body: Value) -> Result<String, Fail> {
     }
     let v: Value = serde_json::from_str(&raw).map_err(|e| failed(e.to_string()))?;
     let choice = &v["choices"][0];
-    if choice["finish_reason"] == "length" {
-        return Err(failed(TOO_LONG.into()));
-    }
+    let cut = choice["finish_reason"] == "length";
     let out = crate::title::without_think(choice["message"]["content"].as_str().unwrap_or("")).trim().to_string();
-    if out.is_empty() {
+    if out.is_empty() && !cut {
         return Err(failed("the model gave no summary".into()));
     }
-    Ok(out)
+    Ok(Answer { text: out, cut })
 }
 
 /// Ask the model for the summary of the chat as it stands: the very messages, tools, tool choice and thinking setting
 /// the next round would send (each of them changes how the engine reads the start, and so busts its cache), and
 /// one more message asking for the summary. The engine already holds all of that in its cache, so only the question and
-/// whatever the last round added is read fresh.
+/// whatever the last round added is read fresh. A third of `tokens` is for thinking, so that it leaves the summary room.
 async fn ask_chat(
     ctx: &Arc<Ctx>,
     mut sent: Vec<Value>,
     agent: Option<&Agent>,
     tokens: u64,
     words: u64,
-) -> Result<String, Fail> {
+) -> Result<Answer, Fail> {
     sent.push(json!({"role": "user", "content": format!("{ASK} Use at most {words} words.")}));
     let model = &ctx.model;
     let mut body = json!({"model": model.name, "messages": sent, "max_tokens": tokens, "stream": false});
     crate::stream::ask_as(&mut body, model);
+    body["reasoning_budget_tokens"] = json!(tokens / 3);
     if let Some(a) = agent.filter(|a| !a.tools.is_empty()) {
         body["tools"] = json!(a.tools);
         body["tool_choice"] = json!("auto");
@@ -306,7 +311,7 @@ async fn ask_chat(
 
 /// Ask for the summary of a transcript of the turns to replace, in a request of its own: the way when the whole chat
 /// and the answer do not fit the context together.
-async fn ask(ctx: &Arc<Ctx>, text: String, tokens: u64, words: u64) -> Result<String, Fail> {
+async fn ask(ctx: &Arc<Ctx>, text: String, tokens: u64, words: u64) -> Result<Answer, Fail> {
     let model = &ctx.model;
     let body = json!({
         "model": model.name, "max_tokens": tokens, "stream": false, "reasoning_effort": "none",
@@ -319,8 +324,17 @@ async fn ask(ctx: &Arc<Ctx>, text: String, tokens: u64, words: u64) -> Result<St
     post(ctx, body).await
 }
 
-fn ran_past(r: &Result<String, Fail>) -> bool {
-    matches!(r, Err(Fail::Error(e)) if e == TOO_LONG)
+fn ran_past(r: &Result<Answer, Fail>) -> bool {
+    matches!(r, Ok(a) if a.cut)
+}
+
+/// The summary in an answer. One that ran past its limit twice still says more than none, so it is used as far as it
+/// goes; only when nothing came before the limit is there no summary.
+fn usable(r: Result<Answer, Fail>) -> Result<String, Fail> {
+    match r {
+        Ok(a) if a.text.is_empty() => Err(Fail::Error("the summary did not fit its length limit".into())),
+        r => r.map(|a| a.text),
+    }
 }
 
 /// What a request carries besides the turns.
@@ -368,14 +382,15 @@ pub async fn summarize(
     let room = max.saturating_sub(used + tokens_of(ASK.len()) + max / 50);
     let mut found = None;
     if whole && room >= MIN_ANSWER {
-        let tokens = budget(max).min(room);
+        let tokens = (budget(max) * 3 / 2).min(room);
+        let words = tokens * 2 / 3 * 2 / 5;
         let sent = turns.read(|t| crate::sent::outgoing(t, head.agent, head.state));
         // a model that runs past its limit gets one more try, asked for half the words
-        let mut r = ask_chat(ctx, sent.clone(), head.agent, tokens, tokens * 2 / 5).await;
+        let mut r = ask_chat(ctx, sent.clone(), head.agent, tokens, words).await;
         if ran_past(&r) {
-            r = ask_chat(ctx, sent, head.agent, tokens, tokens / 5).await;
+            r = ask_chat(ctx, sent, head.agent, tokens, words / 2).await;
         }
-        match r {
+        match usable(r) {
             Err(Fail::Error(e) | Fail::TooLong { said: e, .. }) => {
                 eprintln!("basalt-agent: the summary of the whole chat failed: {e}")
             }
@@ -398,7 +413,7 @@ pub async fn summarize(
             if ran_past(&r) {
                 r = ask(ctx, text, tokens, tokens / 5).await;
             }
-            r
+            usable(r)
         }
     };
     let summary = match first {
@@ -840,6 +855,18 @@ mod tests {
         assert!(asks[1]["messages"][0]["content"].as_str().unwrap().contains("at most 100 words"));
     }
 
+    #[test]
+    fn a_large_context_gives_its_summary_more_room() {
+        assert_eq!([4000, 32_768, 131_072, 262_144, 1 << 20].map(budget), [500, 2048, 2048, 4096, 8192]);
+    }
+
+    #[test]
+    fn a_summary_cut_at_its_limit_is_used_as_far_as_it_goes() {
+        let cut = |text: &str| usable(Ok(Answer { text: text.into(), cut: true }));
+        assert!(matches!(cut("Goal: fix"), Ok(t) if t == "Goal: fix"));
+        assert!(matches!(cut(""), Err(Fail::Error(_))), "thinking took all of it");
+    }
+
     #[tokio::test]
     async fn the_summary_is_asked_of_the_chat_itself_so_the_engines_cache_holds() {
         let r = rig4k(vec![&text_reply("fine")]).await;
@@ -864,7 +891,8 @@ mod tests {
             "the tool setup is what the chat sends, or the engine reads it all again"
         );
         let answer = asks[0]["max_tokens"].as_u64().unwrap();
-        assert!((256..=500).contains(&answer), "what the context leaves after the chat and the question: {answer}");
+        assert!((256..=750).contains(&answer), "what the context leaves after the chat and the question: {answer}");
+        assert_eq!(asks[0]["reasoning_budget_tokens"], answer / 3, "thinking leaves the summary its room");
         // after it the system prompt is untouched and the summary follows it
         let round = sent.iter().find(|b| b["stream"] == true).unwrap()["messages"].as_array().unwrap().clone();
         assert_eq!(round[0], expected[0]);

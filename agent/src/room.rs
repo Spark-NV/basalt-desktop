@@ -8,7 +8,8 @@ use crate::agents::Agent;
 use crate::app::App;
 use crate::attached;
 use crate::compact::{
-    boundary, chars_of, kept_question, last_marker, plan, summarize, used_tokens, Head, Plan, Summary, CHARS_PER_TOKEN,
+    boundary, chars_of, kept_question, last_marker, plan, summarize, used_now, used_tokens, Head, Plan, Summary,
+    CHARS_PER_TOKEN,
 };
 use crate::runloop::Ctx;
 use crate::size;
@@ -20,6 +21,8 @@ pub const SHORTEN_AT: f64 = 0.7;
 const KEEP_CHARS: usize = 300;
 /// After a request the engine refused as too long, the next one takes this share of the context at most.
 const AFTER_REFUSAL: f64 = 0.7;
+/// After a summary failed, the next one is tried when the chat has grown by this share of the context.
+const TRY_AGAIN: f64 = 0.03;
 /// A result is never cut below this many bytes to make room.
 const SHORTEST_RESULT: usize = 500;
 
@@ -27,15 +30,15 @@ const SHORTEST_RESULT: usize = 500;
 pub struct Room {
     /// The context in tokens: as the app knows it, then as the engine says when it refuses a request.
     pub context: u64,
-    /// A summary failed in this run: the rounds after it do not ask again.
-    failed: bool,
+    /// The tokens the chat held when a summary failed in this run.
+    failed: Option<u64>,
     /// The last request was refused as too long, and the chat was shortened for it.
     refused: bool,
 }
 
 impl Room {
     pub fn new(context: u64) -> Self {
-        Room { context, failed: false, refused: false }
+        Room { context, failed: None, refused: false }
     }
 
     /// Before a round: cut the files of a new question to size. When the context is filling up, shorten the results of earlier questions, and when it is nearly
@@ -47,6 +50,10 @@ impl Room {
         if shorten(&ctx.app, turns, self.context) > 0 {
             // the shortened results show in the next round's count, which decides on a summary
             turns.flush();
+            return false;
+        }
+        let used = turns.read(|t| used_now(t, head.chars()));
+        if self.failed.is_some_and(|at| (used as f64) < at as f64 + TRY_AGAIN * self.context as f64) {
             return false;
         }
         match turns.read(|t| plan(t, self.context, head.chars())) {
@@ -96,11 +103,9 @@ impl Room {
     }
 
     async fn summarize(&mut self, ctx: &Arc<Ctx>, turns: &Arc<Turns>, head: Head<'_>, plan: Plan, whole: bool) -> bool {
-        if self.failed {
-            return false;
-        }
+        let used = turns.read(|t| used_now(t, head.chars()));
         let how = summarize(ctx, turns, head, plan, self.context, whole).await;
-        self.failed = how == Summary::Failed;
+        self.failed = (how == Summary::Failed).then_some(used);
         how == Summary::Added
     }
 }
@@ -205,4 +210,36 @@ fn cut_to_fit(app: &App, turns: &Arc<Turns>, all: usize, room: usize, reads: boo
         cut
     });
     any
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loop_tests::rig;
+
+    #[tokio::test]
+    async fn a_failed_summary_is_tried_again_once_the_chat_has_grown() {
+        let mut r = rig(vec![]).await;
+        let mut model = r.ctx.model.clone();
+        model.max_context = 4000;
+        r.ctx = Ctx::new(r.app.clone(), model, Default::default());
+        r.turns.truncate(0);
+        for i in 0..5 {
+            let text = format!("FAIL-SUMMARY {}", "word ".repeat(250));
+            r.turns.push(json!({"role": "user", "content": text}));
+            r.turns
+                .push(json!({"role": "assistant", "content": text, "usage": {"prompt": 3450 + i, "completion": 10}}));
+        }
+        let head = Head { agent: None, state: None };
+        let mut room = Room::new(4000);
+        let asked = || r.script.lock().unwrap().1.len();
+        assert!(!room.make(&r.ctx, &r.turns, head).await);
+        let first = asked();
+        assert!(first > 0);
+        assert!(!room.make(&r.ctx, &r.turns, head).await);
+        assert_eq!(asked(), first, "not again at the same size");
+        r.turns.edit(9, |t| t["usage"]["prompt"] = json!(3700));
+        assert!(!room.make(&r.ctx, &r.turns, head).await);
+        assert!(asked() > first, "again after it grew");
+    }
 }

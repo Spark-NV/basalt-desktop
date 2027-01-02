@@ -11,7 +11,7 @@ impl Desktop {
             of.take_word(e.position);
         }
         // the word it took, or everything there is
-        if of.is_empty() && self.s.conv(salty).turns.is_empty() {
+        if of.is_empty() && self.s.on_screen(salty).turns.is_empty() {
             return;
         }
         of.focus.focus(w, cx);

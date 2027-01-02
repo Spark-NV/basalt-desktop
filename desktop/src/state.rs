@@ -133,6 +133,7 @@ pub struct State {
     /// Which question the message box shows again, counted from the newest.
     pub recalled: Option<usize>,
     pub chat: Conversation,
+    pub subagents: crate::subagents::Subagents,
     /// Every chat the Agent has told this app about, as of the last event seen.
     pub(crate) live: HashMap<String, crate::groups::Live>,
     /// Chats that are not open and wait for a reply to start, with the model they were asked of.

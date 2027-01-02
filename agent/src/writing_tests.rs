@@ -100,6 +100,10 @@ struct Screen {
 }
 impl Screen {
     fn take(&mut self, e: &Value) {
+        // a subagent's own chat
+        if e["of"].is_string() {
+            return;
+        }
         assert_eq!(e["seq"].as_u64(), Some(self.seq + 1), "an event is missing: {e}");
         self.seq += 1;
         let kind = e["type"].as_str().unwrap();

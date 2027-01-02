@@ -137,7 +137,7 @@ pub struct ThoughtClock {
 }
 impl ThoughtClock {
     pub fn observe(&mut self, s: &mut State, salty: bool) {
-        let c = s.conv(salty);
+        let c = s.on_screen(salty);
         let current = c
             .turns
             .last()
@@ -181,13 +181,19 @@ impl Desktop {
             Item::Note(note) => markdown::message(note, &key, at.place, true, cx).pt(px(4.)).pb(px(6.)),
             Item::Notice(t) => self.notice(t, at, a.salty, cx),
             Item::Thought(thought, turn, thinking) => {
-                let open = self.s.data(&key) == true;
+                // who watches a sub-agent reads along
+                let along = *thinking && !a.salty && self.s.shown_subagent().is_some();
+                let open = self.s.data(&key).as_bool().unwrap_or(along);
                 let stream = &self.streams[usize::from(a.salty)];
                 if !open {
                     stream.closed(&key);
                 }
-                let t =
-                    number(self.s.data(&format!("thought/{}/{}/{}", a.salty, self.s.conv(a.salty).id, a.first + turn)));
+                let t = number(self.s.data(&format!(
+                    "thought/{}/{}/{}",
+                    a.salty,
+                    self.s.on_screen(a.salty).id,
+                    a.first + turn
+                )));
                 let verb = if *thinking { "Thinking".to_owned() } else { format!("Thought{}", duration(t)) };
                 let line = row_label(
                     Step { verb, target: String::new(), symbol: "bulb", meta: String::new(), running: *thinking },
@@ -216,7 +222,8 @@ impl Desktop {
             return body.child(thought_text(&at, thought, false, &self.streams[usize::from(a.salty)]));
         }
         let grouped = a.items.iter().any(|x| matches!(x, Item::Note(_)));
-        let mut i = 0;
+        let mut i = subagents_view::left_out(&self.s, &a.at.key, a.items.len());
+        body = body.children(subagents_view::earlier(cx, &a.at.key, i));
         while i < a.items.len() {
             let start = i;
             i += 1;
@@ -269,7 +276,7 @@ impl Desktop {
     }
     /// Where the model's view of the chat starts from a summary: the messages above it are still here to read.
     fn summary_marker(&self, salty: bool, at: usize, place: Place, summary: &str, cx: &Cx) -> Div {
-        let key = format!("summary/{salty}/{}/{at}", self.s.conv(salty).id);
+        let key = format!("summary/{salty}/{}/{at}", self.s.on_screen(salty).id);
         let open = self.s.data(&key) == true;
         let line = row().group("summary").gap(px(8.)).py(px(2.)).child(arrow(open)).child(
             label("Earlier messages summarized", 13., SOFT)
@@ -283,7 +290,7 @@ impl Desktop {
     }
     /// One row of the transcript: a question, a summary, or a reply with the steps that led to it.
     pub(super) fn transcript_row(&self, salty: bool, range: Range<usize>, width: f32, cx: &Cx) -> Div {
-        let c = self.s.conv(salty);
+        let c = self.s.on_screen(salty);
         let first = range.start;
         let group = &c.turns[range.clone()];
         let place = self.selecting[usize::from(salty)].place(first);
@@ -335,7 +342,7 @@ impl Desktop {
             });
             // the command it waits for, once that takes a while: how long it has run, and what the user can do about it
             let command = reply.fold.iter().rev().find_map(|x| match x {
-                Item::Step(call, r) if active && r["started"].is_u64() => {
+                Item::Step(call, r) if active && r["started"].is_u64() && self.s.shown_subagent().is_none() => {
                     let ran = basalt_desktop::jobs::now().saturating_sub(r["started"].as_u64()?) / 1000;
                     (ran >= COMMAND_TOOLS).then(|| (text(&call["id"]).to_owned(), basalt_desktop::jobs::clock(ran)))
                 }
@@ -396,7 +403,7 @@ impl Desktop {
                 .gap(px(16.))
                 .child(toggle(cx, key.clone(), line, open).when(command.is_some(), |d| d.flex_1().min_w_0()))
                 .when_some(command, |d, (call, _)| d.child(self.command_tools(&call, cx)))
-                .when(reply.thinking && !salty, |d| {
+                .when(reply.thinking && !salty && self.s.shown_subagent().is_none(), |d| {
                     let link = div().py(px(2.)).flex_none().measure("answer-now", cx).child(underlined_label(
                         "Answer now",
                         13.,

@@ -129,6 +129,7 @@ impl State {
     pub(crate) fn clear_chat(&mut self) {
         let (generation, mode) = (self.chat.generation + 1, self.usual_mode());
         self.chat = Conversation { generation, mode, ..Default::default() };
+        self.show_main_chat();
         self.fields.remove("message");
         self.fields.remove("edit-message");
         self.recalled = None;
@@ -139,6 +140,7 @@ impl State {
     /// Show a chat. The one that was open keeps running (and keeps its queue) in the Agent: only Stop, deleting
     /// it, or quitting ends a reply.
     pub fn open_chat(&mut self, id: String) {
+        self.show_main_chat();
         let read = !id.is_empty() && self.chat.id != id;
         if read && self.page != Page::Chat {
             // the page before stays until the chat is read: the chat open so far would show for a moment
@@ -223,6 +225,7 @@ impl State {
             for event in events {
                 s.agent_event(&event);
             }
+            s.follow_subagents();
         });
     }
     /// The Agent's events have a new connection or missed some: what the screen shows is read again.
@@ -416,6 +419,9 @@ impl State {
         if id.is_empty() {
             return;
         }
+        if v["of"].is_string() {
+            return self.subagent_event(v);
+        }
         if id == self.setup.demo.id {
             self.demo_event(v);
             return;
@@ -463,6 +469,7 @@ impl State {
         self.follow_event(salty, v);
         if !salty {
             self.sync_question();
+            self.follow_subagents();
         }
     }
     fn follow_event(&mut self, salty: bool, v: &V) {

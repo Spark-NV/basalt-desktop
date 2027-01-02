@@ -136,6 +136,8 @@ async fn salty(
 /// any other.
 async fn task(ctx: &Arc<Ctx>, folder: &Folder, args: &Value, turns: &Arc<Turns>, t: usize, max: usize) -> String {
     let sub = Turns::following(vec![json!({"role": "user", "content": args["task"].as_str().unwrap_or("")})], turns, t);
+    let call = turns.read(|v| v[t]["tool_call_id"].as_str().unwrap_or("").to_string());
+    let _shown = crate::subagents::Shown::new(&ctx.app, crate::subagents::name(&turns.chat(), &call), &sub);
     let h = crate::addons::equip(&ctx.app, Some(agents::subagent(folder, &ctx.settings)), Some(&folder.path), false);
     run(ctx, &sub, h.as_ref(), false).await;
     let (answer, steps) = sub.read(|v| {

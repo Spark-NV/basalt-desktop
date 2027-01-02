@@ -3,6 +3,7 @@
 //! A turn is one JSON object in the OpenAI message shape plus display fields (reasoning, stats, pending, ...), the same
 //! shape the chat files hold. Edits mark the first turn they touched; a patch carries everything from there on, at
 //! most every 30 ms while a reply streams.
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,7 +20,7 @@ pub struct Turns {
     v: Mutex<Vec<Value>>,
     dirty: Mutex<Option<usize>>,
     scheduled: AtomicBool,
-    /// Where patches go, and the chat they belong to; a subagent's turns have none.
+    /// Where patches go, and the chat they belong to. A subagent's are events of a chat of its own (`subagents`).
     emit: Option<(broadcast::Sender<Value>, String)>,
     /// A subagent's turns show their tool steps on the task turn of the chat they belong to: (that chat's turns, the turn).
     follow: Option<(Arc<Turns>, usize)>,
@@ -77,10 +78,14 @@ fn head(s: &str, max: usize) -> String {
 
 /// The tool steps of a subagent's turns: each call with its result turn (null while it has none), as the chat draws steps.
 pub fn steps_of(v: &[Value]) -> Vec<Value> {
+    let mut results = HashMap::new();
+    for r in v.iter().filter(|r| r["role"] == "tool") {
+        results.entry(r["tool_call_id"].as_str()).or_insert(r);
+    }
     let mut out = Vec::new();
     for t in v.iter().filter(|t| t["role"] == "assistant") {
         for c in t["tool_calls"].as_array().into_iter().flatten() {
-            let res = v.iter().find(|r| r["role"] == "tool" && r["tool_call_id"] == c["id"]).map(|r| {
+            let res = results.get(&c["id"].as_str()).map(|r| {
                 let mut s = json!({"role": "tool", "tool_call_id": r["tool_call_id"], "content": head(r["content"].as_str().unwrap_or(""), STEP_TEXT)});
                 for k in ["note", "pending", "decided", "edit", "command", "exit"] {
                     if !r[k].is_null() {
@@ -146,11 +151,15 @@ impl Turns {
 
     /// A subagent's turns: their tool steps appear on turn `at` of `parent`, as they happen.
     pub fn following(initial: Vec<Value>, parent: &Arc<Turns>, at: usize) -> Arc<Self> {
+        let call = parent.read(|v| v[at]["tool_call_id"].as_str().unwrap_or("").to_string());
+        let emit = parent.emit.as_ref().map(|(tx, chat)| (tx.clone(), crate::subagents::name(chat, &call)));
+        // the steps, none so far, say that it works
+        parent.edit(at, |t| t["steps"] = json!([]));
         Arc::new(Turns {
             v: Mutex::new(initial),
             dirty: Mutex::new(None),
             scheduled: AtomicBool::new(false),
-            emit: None,
+            emit,
             follow: Some((parent.clone(), at)),
             seq: AtomicU64::new(0),
             live: AtomicBool::new(false),
@@ -210,6 +219,9 @@ impl Turns {
         let Some((tx, chat)) = &self.emit else { return };
         let live = self.live.load(Ordering::SeqCst);
         event["chat"] = json!(chat);
+        if let Some((parent, _)) = &self.follow {
+            event["of"] = json!(parent.chat());
+        }
         event["seq"] = json!(self.seq.fetch_add(1, Ordering::SeqCst) + 1);
         event["streaming"] = json!(live);
         event["waiting"] = json!(waiting(v, live));
@@ -389,22 +401,7 @@ impl Turns {
     fn touch(self: &Arc<Self>, i: usize) {
         self.changes.fetch_add(1, Ordering::SeqCst);
         if let Some((parent, at)) = &self.follow {
-            let (steps, retry) = {
-                let v = self.v.lock().unwrap();
-                let retry = v.last().map_or(Value::Null, |t| t["retry"].clone());
-                (json!(steps_of(&v)), if retry["waiting"] == true { retry } else { Value::Null })
-            };
-            parent.edit(*at, |t| {
-                if t["steps"] != steps {
-                    t["steps"] = steps;
-                }
-                // why the subagent waits shows on its step
-                if !retry.is_null() {
-                    t["retry"] = retry;
-                } else if let Some(o) = t.as_object_mut() {
-                    o.remove("retry");
-                }
-            });
+            self.mirror(parent, *at, i);
         }
         if self.emit.is_none() {
             return;
@@ -414,6 +411,35 @@ impl Turns {
             *d = Some(d.map_or(i, |x| x.min(i)));
         }
         self.schedule();
+    }
+
+    /// Show on turn `at` of `parent` what a change of turn `i` did to the steps. The task's turn goes out whole with
+    /// every change of it, so the words of a reply, which come many times a second, leave it alone.
+    fn mirror(&self, parent: &Arc<Turns>, at: usize, i: usize) {
+        let (steps, retry) = {
+            let v = self.v.lock().unwrap();
+            let words = i + 1 == v.len() && v[i]["role"] == "assistant" && !v[i]["tool_calls"].is_array();
+            let retry = v.last().map_or(Value::Null, |t| t["retry"].clone());
+            let retry = if retry["waiting"] == true { retry } else { Value::Null };
+            ((!words).then(|| json!(steps_of(&v))), retry)
+        };
+        let same = parent.read(|v| {
+            v.get(at).is_none_or(|t| t["retry"] == retry && steps.as_ref().is_none_or(|steps| t["steps"] == *steps))
+        });
+        if same {
+            return;
+        }
+        parent.edit(at, |t| {
+            if let Some(steps) = steps {
+                t["steps"] = steps;
+            }
+            // why the subagent waits shows on its step
+            if !retry.is_null() {
+                t["retry"] = retry;
+            } else if let Some(o) = t.as_object_mut() {
+                o.remove("retry");
+            }
+        });
     }
 
     fn schedule(self: &Arc<Self>) {
@@ -447,6 +473,32 @@ impl Turns {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_subagents_words_go_to_its_own_reader_and_only_its_steps_to_the_chat() {
+        let (tx, mut rx) = broadcast::channel(64);
+        let task = json!({"role": "tool", "tool_call_id": "t", "content": ""});
+        let parent = Turns::new(vec![task], Some((tx, "c".into())));
+        let sub = Turns::following(vec![json!({"role": "user", "content": "look"})], &parent, 0);
+        assert_eq!(parent.snapshot()[0]["steps"], json!([]));
+        let m = sub.push(json!({"role": "assistant", "content": ""}));
+        parent.flush();
+        let before = parent.changes();
+        for _ in 0..50 {
+            sub.edit(m, |t| t["content"] = json!("more words"));
+        }
+        assert_eq!(parent.changes(), before, "words change nothing in the chat");
+        let call = json!([{"id": "r", "function": {"name": "read", "arguments": "{}"}}]);
+        sub.edit(m, |t| t["tool_calls"] = call);
+        sub.push(json!({"role": "tool", "tool_call_id": "r", "content": "text"}));
+        assert_eq!(parent.snapshot()[0]["steps"][0]["res"]["content"], "text");
+        sub.flush();
+        let own = std::iter::from_fn(|| rx.try_recv().ok()).find(|e| e["chat"] == "c/t").unwrap();
+        assert_eq!(
+            (&own["of"], &own["type"], own["turns"].as_array().unwrap().len()),
+            (&json!("c"), &json!("turns"), 2)
+        );
+    }
 
     #[tokio::test]
     async fn patches_start_at_the_first_changed_turn_and_cut_to_length() {

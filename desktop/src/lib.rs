@@ -43,6 +43,7 @@ pub mod search;
 pub mod server;
 pub mod sharing;
 pub mod state;
+pub mod subagents;
 pub mod svg;
 pub mod templates;
 pub mod tree;

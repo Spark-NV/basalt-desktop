@@ -18,7 +18,7 @@ pub(super) struct Outline {
 
 impl Desktop {
     pub(super) fn transcript(&self, salty: bool, width: f32, cx: &Cx) -> rows::Rows {
-        let c = self.s.conv(salty);
+        let c = self.s.on_screen(salty);
         let stream = &self.streams[usize::from(salty)];
         let mut outline = stream.outline.borrow_mut();
         let count = c.turns.len();

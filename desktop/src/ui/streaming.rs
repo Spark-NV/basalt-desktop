@@ -114,14 +114,21 @@ impl Desktop {
             if !shown {
                 self.selecting[pane].clear();
             }
-            stream.observe(self.s.conv(pane == 1), pane, &self.selecting[pane], cx);
+            let chat = self.s.on_screen(pane == 1);
+            // a sub-agent's chat and the main one take each other's place: both are followed at their end
+            let of = |a: &str, b: &str| !b.is_empty() && a.strip_prefix(b).is_some_and(|rest| rest.starts_with('/'));
+            if of(&chat.id, &stream.chat) || of(&stream.chat, &chat.id) {
+                self.transcripts[pane].scroll_to_bottom();
+            }
+            stream.observe(chat, pane, &self.selecting[pane], cx);
         }
     }
 
     pub(super) fn receive_packet(&mut self, packet: V, w: &mut Window, cx: &mut Cx) {
         let event = &packet["data"];
         let grows = packet["event"] == "agent:event" && (event["type"] == "turns" || event["type"] == "writing");
-        let patch = grows && (event["chat"] == self.s.chat.id || event["chat"] == self.s.salty.id);
+        let on_screen = [&self.s.chat.id, &self.s.salty.id, &self.s.on_screen(false).id];
+        let patch = grows && on_screen.iter().any(|id| event["chat"] == **id);
         if event["type"] == "log"
             && self.s.data("log-paused").is_null()
             && self.engine_log.max_offset().y + self.engine_log.offset().y < px(30.)

@@ -46,6 +46,7 @@ pub struct App {
     pub chats: ChatStore,
     pub outputs: Outputs,
     pub jobs: Arc<Jobs>,
+    pub subagents: crate::subagents::Subagents,
     /// Serialize creating and reloading a chat with its final write or deletion. Taken after `replies`.
     pub chat_io: Mutex<()>,
     pub clients: Clients,
@@ -74,6 +75,7 @@ impl App {
         Ok(Arc::new(App {
             outputs,
             jobs: Jobs::load(paths.jobs()),
+            subagents: Default::default(),
             work,
             settings,
             addons,

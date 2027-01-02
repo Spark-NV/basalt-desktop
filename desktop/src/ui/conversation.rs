@@ -26,7 +26,7 @@ fn named(icon: Stateful<Div>, name: &'static str) -> Stateful<Div> {
 }
 impl Desktop {
     pub(super) fn turn(&self, salty: bool, i: usize, end: usize, place: select::Place, width: f32, cx: &Cx) -> Div {
-        let c = self.s.conv(salty);
+        let c = self.s.on_screen(salty);
         let t = &c.turns[i];
         let mine = t["role"] == "user";
         let content =
@@ -137,13 +137,14 @@ impl Desktop {
         let height = f32::from(window.viewport_size().height);
         let inset = if salty { 20. } else { 28. };
         let s = &self.s;
-        let c = s.conv(salty);
+        let c = s.on_screen(salty);
         // found by reading the whole conversation
         let read = self.streams[usize::from(salty)]
             .read
             .get("", self.changes, || Read { waits: !held(&c.turns).is_empty(), usage: s.context_usage(salty) });
         let pending = if read.waits { held(&c.turns) } else { vec![] };
-        let empty = c.turns.is_empty();
+        let watching = !salty && s.shown_subagent().is_some();
+        let empty = c.turns.is_empty() && !watching;
         let handle = &self.transcripts[usize::from(salty)];
         let width = if salty { panels::panel_width(compact_panel(s, window)) } else { workspace_width(s, window) };
         let selecting = &self.selecting[usize::from(salty)];
@@ -214,7 +215,8 @@ impl Desktop {
                     .child(self.transcript(salty, column, cx).gap(if salty { 16. } else { 15. })),
             );
         }
-        let composer = self.composer(salty, width, read.usage, &pending, cx);
+        let composer =
+            if watching { self.subagent_bar(cx) } else { self.composer(salty, width, read.usage, &pending, cx) };
         let body = col();
         #[cfg(debug_assertions)]
         let body = if let Some(observer) = cx.try_global::<LayoutObserver>().filter(|_| salty) {

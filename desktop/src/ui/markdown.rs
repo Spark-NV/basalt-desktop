@@ -473,13 +473,13 @@ impl Desktop {
     /// The answer in turn `turn`. Its text is parsed when it changes, and only the blocks on screen are laid out.
     pub(super) fn reply_body(&self, salty: bool, turn: usize, place: Place, source: &str, width: f32, cx: &Cx) -> Div {
         let pane = usize::from(salty);
-        let c = self.s.conv(salty);
+        let c = self.s.on_screen(salty);
         let live = c.streaming && turn + 1 == c.turns.len();
         let mut replies = self.streams[pane].replies.borrow_mut();
         let parsed = replies.entry(turn).or_default();
         parsed.update(source, live);
         let look = Look::of(&parsed.content, salty, width);
-        let id = format!("reply-{}-{turn}", self.s.conv(salty).id);
+        let id = format!("reply-{}-{turn}", self.s.on_screen(salty).id);
         if place.copying() {
             let count = parsed.content.len();
             return div().children((0..count).map(|i| parsed.block(i, format!("{id}-{i}"), place.at(i), look, cx)));

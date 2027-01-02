@@ -108,6 +108,7 @@ pub fn router(app: Arc<App>) -> Router {
         .merge(crate::plugins::routes())
         .merge(crate::consult::routes())
         .merge(crate::webpage::routes())
+        .merge(crate::subagents::routes())
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .layer(middleware::from_fn(plain_too_large))
         .with_state(app)

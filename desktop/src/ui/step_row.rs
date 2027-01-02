@@ -269,11 +269,13 @@ impl Desktop {
         }
         let mut block = col().min_w_0();
         if !nested.is_empty() {
+            let skip = subagents_view::left_out(&self.s, &key, nested.len());
             block = block.child(
-                col().pl(px(14.)).children(
+                col().pl(px(14.)).children(subagents_view::earlier(cx, &key, skip)).children(
                     nested
                         .iter()
                         .enumerate()
+                        .skip(skip)
                         .map(|(i, s)| self.tool_row(&s["call"], &s["res"], at.at(i), activity, false, cx)),
                 ),
             );

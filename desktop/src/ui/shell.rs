@@ -161,6 +161,8 @@ impl Desktop {
         let s = &self.s;
         let title = if s.page != Chat || s.chat.turns.is_empty() {
             String::new()
+        } else if let Some(c) = s.shown_subagent() {
+            format!("Sub-agent: {}", c.title)
         } else if !s.chat.title.is_empty() {
             s.chat.title.clone()
         } else {
@@ -213,7 +215,7 @@ impl Desktop {
             // Full bar height: an empty heading (pages without a title) would otherwise collapse to nothing.
             .child(heading.when(cfg!(windows), |d| d.h_full().occlude().window_control_area(WindowControlArea::Drag)))
             .child(
-                row().flex_none().gap(px(2.)).measure("chat-tools", cx).children(
+                row().flex_none().gap(px(2.)).measure("chat-tools", cx).children(self.subagents_menu(cx)).children(
                     [(Panel::Files, "folder", "Files"), (Panel::Changes, "branch", "Changes")]
                         .into_iter()
                         .filter(|_| s.page == Chat && !s.chat.talk)
@@ -334,6 +336,7 @@ pub(super) fn is_menu(mode: &str) -> bool {
             | "context"
             | "engine-model-menu"
             | "select-menu"
+            | basalt_desktop::subagents::MENU
     )
 }
 

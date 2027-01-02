@@ -54,6 +54,7 @@ mod size;
 #[cfg(test)]
 mod solid_tests;
 mod stream;
+mod subagents;
 mod title;
 mod tools;
 mod turns;

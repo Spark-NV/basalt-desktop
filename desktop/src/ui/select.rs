@@ -528,7 +528,7 @@ impl Desktop {
     pub(super) fn selected_text(&self, markdown: bool, cx: &Cx) -> Option<String> {
         let salty = [false, true].into_iter().find(|salty| !self.selecting[usize::from(*salty)].is_empty())?;
         self.selecting[usize::from(salty)].copied(markdown, |turns| {
-            for range in replies::groups(&self.s.conv(salty).turns) {
+            for range in replies::groups(&self.s.on_screen(salty).turns) {
                 if range.start < turns.end && range.end > turns.start {
                     drop(self.transcript_row(salty, range, 704., cx));
                 }

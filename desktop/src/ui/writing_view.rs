@@ -176,7 +176,11 @@ impl Desktop {
 
     /// Whether the reply that runs has a file to show.
     pub(super) fn writes(&self, salty: bool) -> bool {
-        !salty && self.writing.hold.is_none() && self.writing.file.is_some() && !calls(&self.s.chat).is_empty()
+        !salty
+            && self.s.shown_subagent().is_none()
+            && self.writing.hold.is_none()
+            && self.writing.file.is_some()
+            && !calls(&self.s.chat).is_empty()
     }
 
     /// What the height of the files on screen depends on.

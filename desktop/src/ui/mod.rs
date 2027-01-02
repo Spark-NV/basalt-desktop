@@ -51,6 +51,7 @@ mod start_view;
 mod step_row;
 mod steps;
 mod streaming;
+mod subagents_view;
 #[cfg(target_os = "linux")]
 mod templates_view;
 mod transcript;
@@ -948,6 +949,8 @@ mod server_page_tests;
 mod sidebar_tests;
 #[cfg(test)]
 mod stream_tests;
+#[cfg(test)]
+mod subagents_tests;
 #[cfg(test)]
 mod window_tests;
 #[cfg(test)]
